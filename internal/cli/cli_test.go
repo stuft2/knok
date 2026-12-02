@@ -484,3 +484,77 @@ func testWrite(t *testing.T, w http.ResponseWriter, value string) {
 		t.Error(err)
 	}
 }
+
+func TestHTTPFailureFlags(t *testing.T) {
+	isolate(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			w.Header().Set("Location", "/missing")
+			w.WriteHeader(http.StatusFound)
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+		case "/unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		testWrite(t, w, "payload")
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name, path, flag string
+		follow, keep     bool
+		status, code     int
+	}{
+		{"default", "/missing", "", false, true, 404, 0},
+		{"fail client error", "/missing", "--fail", false, false, 404, 22},
+		{"fail server error", "/unavailable", "-f", false, false, 503, 22},
+		{"keep client error", "/missing", "--fail-with-body", false, true, 404, 22},
+		{"keep server error", "/unavailable", "--fail-with-body", false, true, 503, 22},
+		{"fail success", "/", "--fail", false, true, 200, 0},
+		{"keep success", "/", "--fail-with-body", false, true, 200, 0},
+		{"redirect disabled", "/redirect", "--fail", false, true, 302, 0},
+		{"redirect suppresses final body", "/redirect", "--fail", true, false, 404, 22},
+		{"redirect keeps final body", "/redirect", "--fail-with-body", true, true, 404, 22},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"--include", server.URL + tc.path}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			if tc.follow {
+				args = append(args, "--location")
+			}
+			wantBody, wantDiagnostics := "", ""
+			if tc.keep {
+				wantBody = "payload"
+			}
+			if tc.code == 22 {
+				wantDiagnostics = fmt.Sprintf("knok: HTTP status %d\n", tc.status)
+			}
+			code, stdout, diagnostics := run(t, Runner{}, args...)
+			headers, body, ok := strings.Cut(stdout, "\r\n\r\n")
+			if code != tc.code || diagnostics != wantDiagnostics || !ok ||
+				!strings.HasPrefix(headers, fmt.Sprintf("HTTP/1.1 %d ", tc.status)) || body != wantBody {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, diagnostics)
+			}
+
+			path := filepath.Join(t.TempDir(), "response")
+			code, out, diagnostics := run(t, Runner{}, append(args, "--output", path)...)
+			content, err := os.ReadFile(path)
+			_, body, ok = strings.Cut(string(content), "\r\n\r\n")
+			if err != nil || code != tc.code || out != "" || diagnostics != wantDiagnostics || !ok || body != wantBody {
+				t.Fatalf("exit %d, stdout %q, stderr %q, file %q, read error %v", code, out, diagnostics, content, err)
+			}
+		})
+	}
+}
+
+func TestHTTPFailureFlagConflict(t *testing.T) {
+	for _, flag := range []string{"--fail", "-f"} {
+		code, out, diagnostics := run(t, Runner{}, flag, "--fail-with-body", "http://example.com")
+		if code != 2 || out != "" || !strings.Contains(diagnostics, "mutually exclusive") {
+			t.Fatalf("with %s: exit %d, stdout %q, stderr %q", flag, code, out, diagnostics)
+		}
+	}
+}

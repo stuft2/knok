@@ -61,6 +61,12 @@ knok --location --include https://example.com
 knok -d @payload.json --output response.json https://api.example.com/users
 ```
 
+Completed HTTP responses exit 0 by default, including 4xx and 5xx responses.
+Use `--fail` (`-f`) to exit 22 when the final HTTP status is 400 or higher and
+suppress the response body. Use `--fail-with-body` to exit 22 and keep the body
+on stdout or in the file selected by `--output`. Choose one mode per request.
+Both modes preserve `--include` status and headers and report failures on stderr.
+
 Put authentication settings in `~/.config/knok/config.yaml` (or
 `$XDG_CONFIG_HOME/knok/config.yaml`):
 
