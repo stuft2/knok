@@ -53,6 +53,7 @@ func ReadSecret(in io.Reader) (string, error) {
 	}
 	return v, nil
 }
+
 // needsRenewal permits tokens with unknown expiry when renewal is impossible.
 // Known-expired tokens are never reused. A renewable token is refreshed early.
 func needsRenewal(a config.Auth, c Credentials, now time.Time) bool {
