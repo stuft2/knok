@@ -47,7 +47,12 @@ func ReadSecret(in io.Reader) (string, error) {
 	if err != nil || len(b) > 64<<10 {
 		return "", fmt.Errorf("credential input failed or exceeded 64 KiB")
 	}
-	v := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
+	v := string(b)
+	if strings.HasSuffix(v, "\r\n") {
+		v = strings.TrimSuffix(v, "\r\n")
+	} else {
+		v = strings.TrimSuffix(v, "\n")
+	}
 	if v == "" {
 		return "", fmt.Errorf("credential input is empty")
 	}

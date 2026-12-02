@@ -229,11 +229,26 @@ func TestReadSecret(t *testing.T) {
 			t.Fatal("invalid input accepted")
 		}
 	}
-	got, err := ReadSecret(strings.NewReader("has trailing space \r\n"))
-	if err != nil || got != "has trailing space " {
-		t.Fatal("changed credential", err)
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"LF", "password\n", "password"},
+		{"CRLF", "password\r\n", "password"},
+		{"bare CR", "password\r", "password\r"},
+		{"only CR", "\r", "\r"},
+		{"one ending", "password\n\n", "password\n"},
+		{"CR before CRLF", "password\r\r\n", "password\r"},
+		{"spaces", "has trailing space \r\n", "has trailing space "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadSecret(strings.NewReader(tc.input))
+			if err != nil || got != tc.want {
+				t.Fatalf("ReadSecret = %q, %v; want %q", got, err, tc.want)
+			}
+		})
 	}
 }
+
 func TestLogoutSerializesWithRefresh(t *testing.T) {
 	started, finish := make(chan struct{}), make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
