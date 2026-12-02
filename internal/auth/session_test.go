@@ -60,7 +60,12 @@ func TestProtectedSessionStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(s.Dir, id+".enc"))
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	b, err := root.ReadFile(id + ".enc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +79,7 @@ func TestProtectedSessionStorage(t *testing.T) {
 		t.Fatal("round trip", err)
 	}
 	b[len(b)-1] ^= 1
-	if err := os.WriteFile(filepath.Join(s.Dir, id+".enc"), b, 0600); err != nil {
+	if err := root.WriteFile(id+".enc", b, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Load(id); err == nil {
