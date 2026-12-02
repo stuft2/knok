@@ -68,8 +68,8 @@ func ReadSecret(ctx context.Context, in io.Reader) (string, error) {
 		return "", fmt.Errorf("credential input failed or exceeded 64 KiB")
 	}
 	v := string(b)
-	if strings.HasSuffix(v, "\r\n") {
-		v = strings.TrimSuffix(v, "\r\n")
+	if before, ok := strings.CutSuffix(v, "\r\n"); ok {
+		v = before
 	} else {
 		v = strings.TrimSuffix(v, "\n")
 	}

@@ -53,7 +53,7 @@ type Credentials struct {
 	Secret       string    `json:"secret,omitempty"`
 	AccessToken  string    `json:"access_token,omitempty"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
 }
 
 // Store encrypts sessions at rest; callers serialize operations with WithLock.
