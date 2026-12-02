@@ -18,13 +18,13 @@ import (
 	"github.com/stuft2/knok/internal/config"
 )
 
-func OpenBrowser(raw string) error {
+func OpenBrowser(ctx context.Context, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return fmt.Errorf("invalid browser authorization URL")
 	}
 	raw = u.String()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -126,14 +126,18 @@ func (p Provider) browserLogin(ctx context.Context, a config.Auth, c Credentials
 		}
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- server.Serve(listener) }()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		// Listener errors may contain sensitive details; only signal termination.
+		_ = server.Serve(listener)
+	}()
 	defer func() { _ = server.Close() }()
 	open := p.OpenBrowser
 	if open == nil {
 		open = OpenBrowser
 	}
-	if err := open(authorize.String()); err != nil {
+	if err := open(ctx, authorize.String()); err != nil {
 		return Credentials{}, fmt.Errorf("could not open authorization browser")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -141,11 +145,7 @@ func (p Provider) browserLogin(ctx context.Context, a config.Auth, c Credentials
 	select {
 	case <-ctx.Done():
 		return Credentials{}, fmt.Errorf("OAuth login timed out or canceled")
-	case err := <-serveErr:
-		if err == nil {
-			return Credentials{}, fmt.Errorf("OAuth callback listener stopped")
-		}
-		// Do not expose listener errors, which may contain sensitive request details.
+	case <-serveDone:
 		return Credentials{}, fmt.Errorf("OAuth callback listener stopped")
 	case cb := <-result:
 		if cb.err != nil {
