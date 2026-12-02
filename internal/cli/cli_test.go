@@ -49,10 +49,13 @@ func TestRequestCLI(t *testing.T) {
 			t.Error("incorrect request")
 		}
 		var b bytes.Buffer
-		b.ReadFrom(r.Body)
+		if _, err := b.ReadFrom(r.Body); err != nil {
+			t.Error(err)
+			return
+		}
 		w.Header().Set("X-Response", "yes")
-		w.WriteHeader(418)
-		fmt.Fprint(w, b.String())
+		w.WriteHeader(http.StatusTeapot)
+		testWrite(t, w, b.String())
 	}))
 	defer server.Close()
 	code, out, errOut := run(t, Runner{}, server.URL, "-H", "X-Test: yes", "--data", "stdin-data", "--include")
@@ -64,7 +67,7 @@ func TestRequestCLI(t *testing.T) {
 	if code != 0 || out != "" || errOut != "" {
 		t.Fatal(code, out, errOut)
 	}
-	b, err := os.ReadFile(target)
+	b, err := os.ReadFile(target) //nolint:gosec // Read the response file in this test’s temporary directory.
 	if err != nil || string(b) != "stdin-data" {
 		t.Fatal("incorrect output file", err)
 	}
@@ -79,7 +82,7 @@ func TestRequestCLI(t *testing.T) {
 }
 func TestAuthenticationSelection(t *testing.T) {
 	isolate(t)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.Header.Get("Authorization")) }))
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { testWrite(t, w, r.Header.Get("Authorization")) }))
 	defer server.Close()
 	path := configFile(t, "127.0.0.1", "      type: bearer\n")
 	r := savedRunner(t, server.Client(), path, "configured")
@@ -119,13 +122,13 @@ func TestRedirectIsolation(t *testing.T) {
 	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/same":
-			http.Redirect(w, r, "/done", 302)
+			http.Redirect(w, r, "/done", http.StatusFound)
 		case "/cross":
-			http.Redirect(w, r, dest.URL, 302)
+			http.Redirect(w, r, dest.URL, http.StatusFound)
 		case "/loop":
-			http.Redirect(w, r, "/loop", 302)
+			http.Redirect(w, r, "/loop", http.StatusFound)
 		default:
-			fmt.Fprint(w, r.Header.Get("Authorization"))
+			testWrite(t, w, r.Header.Get("Authorization"))
 		}
 	}))
 	defer source.Close()
@@ -202,8 +205,8 @@ func TestSameOrigin(t *testing.T) {
 		{"https://example.com/", "http://example.com/", false},
 		{"https://example.com/", "https://sub.example.com/", false},
 	} {
-		a, _ := http.NewRequest("GET", tc.a, nil)
-		b, _ := http.NewRequest("GET", tc.b, nil)
+		a, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.a, nil)
+		b, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.b, nil)
 		if sameOrigin(a.URL, b.URL) != tc.want {
 			t.Fatal(tc)
 		}
@@ -215,7 +218,7 @@ type brokenWriter struct{}
 func (brokenWriter) Write([]byte) (int, error) { return 0, fmt.Errorf("output unavailable") }
 func TestOutputFailure(t *testing.T) {
 	isolate(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "response") }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { testWrite(t, w, "response") }))
 	defer server.Close()
 	var diagnostics bytes.Buffer
 	code := (Runner{}).Run(context.Background(), []string{server.URL}, strings.NewReader(""), brokenWriter{}, &diagnostics)
@@ -227,7 +230,7 @@ func TestOutputFailure(t *testing.T) {
 func TestAPIKeySelection(t *testing.T) {
 	isolate(t)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, r.Header.Get("X-API-Key"))
+		testWrite(t, w, r.Header.Get("X-API-Key"))
 	}))
 	defer server.Close()
 	path := configFile(t, "127.0.0.1", "      type: api-key\n      header: X-API-Key\n")
@@ -340,7 +343,7 @@ func TestStdinConflictBeforeSideEffects(t *testing.T) {
 }
 func TestEphemeralRequestsDoNotTouchSavedSessions(t *testing.T) {
 	isolate(t)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.Header.Get("Authorization")) }))
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { testWrite(t, w, r.Header.Get("Authorization")) }))
 	defer server.Close()
 	path := configFile(t, "127.0.0.1", "      type: bearer\n")
 	// An unusable store proves ephemeral mode never touches keyring/storage.
@@ -356,7 +359,7 @@ func TestLoginStatusLogoutAndBodyStdin(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer stdin-data" {
 			t.Error("wrong auth")
 		}
-		fmt.Fprint(w, "ok")
+		testWrite(t, w, "ok")
 	}))
 	defer server.Close()
 	path := configFile(t, "127.0.0.1", "      type: bearer\n")
@@ -388,10 +391,10 @@ func TestEphemeralClientCredentialsAndBasic(t *testing.T) {
 			if secret != "stdin-data" {
 				t.Error("wrong secret")
 			}
-			fmt.Fprint(w, `{"access_token":"transient","token_type":"Bearer","expires_in":3600}`)
+			testWrite(t, w, `{"access_token":"transient","token_type":"Bearer","expires_in":3600}`)
 			return
 		}
-		fmt.Fprint(w, r.Header.Get("Authorization"))
+		testWrite(t, w, r.Header.Get("Authorization"))
 	}))
 	defer server.Close()
 	path := configFile(t, "127.0.0.1", "      type: oauth2-client-credentials\n      client_id: app\n      token_url: "+server.URL+"/token\n")
@@ -408,5 +411,12 @@ func TestEphemeralClientCredentialsAndBasic(t *testing.T) {
 	path = configFile(t, "127.0.0.1", "      type: basic\n      username: user\n")
 	if code, out, diag := run(t, r, "--config", path, "--secret-stdin", "--ephemeral", server.URL); code != 0 || !strings.HasPrefix(out, "Basic ") || diag != "" {
 		t.Fatal(code, out, diag)
+	}
+}
+
+func testWrite(t *testing.T, w http.ResponseWriter, value string) {
+	t.Helper()
+	if _, err := fmt.Fprint(w, value); err != nil {
+		t.Error(err)
 	}
 }
