@@ -104,7 +104,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 					t.Error("missing PKCE/state")
 				}
 				// Invalid state must be rejected without consuming the valid login.
-				res, err := testGet(t.Context(), callbackURI + "?code=attacker&state=wrong")
+				res, err := testGet(t.Context(), callbackURI+"?code=attacker&state=wrong")
 				if err != nil {
 					return err
 				}
@@ -112,7 +112,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 				if res.StatusCode != http.StatusBadRequest {
 					t.Error("accepted wrong state")
 				}
-				res, err = testGet(t.Context(), callbackURI + "?code=code-secret&state=" + url.QueryEscape(q.Get("state")))
+				res, err = testGet(t.Context(), callbackURI+"?code=code-secret&state="+url.QueryEscape(q.Get("state")))
 				if err == nil {
 					_ = res.Body.Close()
 				}
@@ -305,7 +305,7 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 						t.Error("PKCE not disabled")
 					}
 				}
-				res, err := testGet(t.Context(), q.Get("redirect_uri") + "?" + suffix + "&state=" + url.QueryEscape(q.Get("state")))
+				res, err := testGet(t.Context(), q.Get("redirect_uri")+"?"+suffix+"&state="+url.QueryEscape(q.Get("state")))
 				if err == nil {
 					_ = res.Body.Close()
 				}
