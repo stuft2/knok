@@ -104,9 +104,13 @@ func TestMissingKeyAndUnsafeFiles(t *testing.T) {
 			path := filepath.Join(s.Dir, id+".enc")
 			switch kind {
 			case "missing-key":
-				s.Keys.Delete("knok.sessions.v2", s.account(id))
+				if err := s.Keys.Delete("knok.sessions.v2", s.account(id)); err != nil {
+					t.Fatal(err)
+				}
 			case "symlink":
-				os.Remove(path)
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), path); err != nil {
 					t.Skip("symlinks unavailable", err)
 				}
@@ -114,7 +118,7 @@ func TestMissingKeyAndUnsafeFiles(t *testing.T) {
 				if runtime.GOOS == "windows" {
 					t.Skip("Unix permissions")
 				}
-				if err := os.Chmod(path, 0644); err != nil {
+				if err := os.Chmod(path, 0644); err != nil { //nolint:gosec // Deliberately insecure permissions exercise rejection of unsafe files.
 					t.Fatal(err)
 				}
 			}
@@ -159,7 +163,9 @@ func TestLegacyCacheClearNeverReadsTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	unrelated := filepath.Join(c.Dir, "keep.txt")
-	os.WriteFile(unrelated, []byte("keep"), 0600)
+	if err := os.WriteFile(unrelated, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Clear(); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +198,7 @@ func TestSessionLockReleasedAfterProcessExit(t *testing.T) {
 		t.Fatal("child did not exit while holding lock", err)
 	}
 	s := testStore(t)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSessionLockReleasedAfterProcessExit$")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSessionLockReleasedAfterProcessExit$") //nolint:gosec // Re-execute the current test binary with a fixed test selector.
 	cmd.Env = append(os.Environ(), "KNOK_TEST_LOCK_DIR="+s.Dir)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("child failed: %v: %s", err, output)
