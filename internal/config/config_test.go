@@ -20,7 +20,7 @@ hosts:
 	}
 }
 func TestRejectInvalidConfig(t *testing.T) {
-	cases := map[string]string{
+	cases := map[string]string{ //nolint:gosec // Synthetic invalid configurations test secret-field rejection.
 		"unknown":              "version: 2\nsecret: sensitive\n",
 		"duplicate":            "version: 2\nversion: 2\n",
 		"normalized duplicate": "version: 2\nhosts: {API.example: {auth: {type: bearer}}, api.example.: {auth: {type: bearer}}}",
