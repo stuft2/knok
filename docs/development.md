@@ -70,8 +70,8 @@ rather than creating a duplicate dependency ADR.
 ## Keyring dependency
 
 `github.com/zalando/go-keyring v0.2.8` (MIT) provides native macOS Keychain,
-Windows Credential Manager, and Linux Secret Service integration. It is also
-used by `byu-oit/cli`. Its platform dependencies are pinned in go.mod/go.sum.
+Windows Credential Manager, and Linux Secret Service integration. Its platform
+dependencies are pinned in go.mod/go.sum.
 Only a random 32-byte vault encryption key is stored there, avoiding native
 secret-size limits for larger OAuth tokens. The dependency is confined to
 `internal/auth/store.go` behind an injectable interface. No shell or configured
