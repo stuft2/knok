@@ -77,7 +77,9 @@ the host's authentication settings.
 Saved sessions live in `sessions/` beside the selected configuration file.
 Access tokens, refresh tokens, passwords, API keys, and client secrets are
 encrypted with AES-256-GCM using a random key stored in the OS keyring. Session
-files are replaced atomically. The keyring account identifies the session
+files are replaced using a synchronized encrypted temporary file. On Linux and
+macOS, directory metadata is also synchronized after replacement or deletion;
+Windows does not guarantee directory crash durability. The keyring account identifies the session
 directory, normalized hostname, and authentication settings. Changing the
 client ID, endpoints, scopes, or authentication method selects a different
 session. Encryption protects stored credentials. An agent running as the same
@@ -169,10 +171,12 @@ through standard input during login. The client credentials grant defaults to
 `client_secret_basic`. This setting selects either OAuth-encoded HTTP Basic
 credentials or credentials in the token request form.
 
-Requests renew OAuth access tokens when they are within 30 seconds of
-expiration. Rotated refresh tokens are saved atomically. If the provider omits
-a replacement refresh token, knok retains the current one. Tokens with unknown
-expiration are not reused in subsequent invocations.
+Requests renew renewable OAuth access tokens when they are within 30 seconds of
+known expiration, or when an access token is missing or expired. Rotated refresh
+tokens are saved in the protected session. If the provider omits a replacement
+refresh token, knok retains the current one. Tokens with unknown expiration are
+reused without inventing a lifetime; status does not report them as confirmed
+valid. If a provider rejects such a token, run login again.
 
 If a session is missing or cannot be refreshed, run login again. Errors from
 the token endpoint do not include the provider's response body. Resource
