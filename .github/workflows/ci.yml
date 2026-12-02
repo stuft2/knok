@@ -16,8 +16,12 @@ concurrency:
 jobs:
   static-analysis:
     if: github.event_name != 'schedule'
-    name: Static analysis
-    runs-on: ubuntu-latest
+    name: Static analysis (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -31,10 +35,15 @@ jobs:
       - name: Go static analysis
         run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run
       - name: Shell validation
+        if: runner.os == 'Linux'
         run: bash -n scripts/build-release.sh
   vulnerability-scan:
-    name: Go vulnerability scan
-    runs-on: ubuntu-latest
+    name: Go vulnerability scan (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     timeout-minutes: 10
     permissions:
       contents: read
