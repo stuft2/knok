@@ -53,6 +53,23 @@ func ReadSecret(in io.Reader) (string, error) {
 	}
 	return v, nil
 }
+// needsRenewal permits tokens with unknown expiry when renewal is impossible.
+// Known-expired tokens are never reused. A renewable token is refreshed early.
+func needsRenewal(a config.Auth, c Credentials, now time.Time) bool {
+	if !validToken(c.AccessToken) {
+		return true
+	}
+	renewable := canRenew(a, c)
+	if c.ExpiresAt.IsZero() {
+		return renewable
+	}
+	return !now.Before(c.ExpiresAt) || (renewable && !now.Add(30*time.Second).Before(c.ExpiresAt))
+}
+
+func canRenew(a config.Auth, c Credentials) bool {
+	return (a.Type == "oauth2-authorization-code" && c.RefreshToken != "") || (a.Type == "oauth2-client-credentials" && c.Secret != "")
+}
+
 func (p Provider) Apply(ctx context.Context, req *http.Request, a config.Auth, ephemeral *Credentials) error {
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("configured authentication requires HTTPS")
@@ -78,7 +95,7 @@ func (p Provider) Apply(ctx context.Context, req *http.Request, a config.Auth, e
 			if err != nil {
 				return err
 			}
-			if strings.HasPrefix(a.Type, "oauth2-") && (c.AccessToken == "" || c.ExpiresAt.IsZero() || !time.Now().Add(30*time.Second).Before(c.ExpiresAt)) {
+			if strings.HasPrefix(a.Type, "oauth2-") && needsRenewal(a, c, time.Now()) {
 				form := url.Values{"grant_type": {"client_credentials"}, "scope": {strings.Join(a.Scopes, " ")}}
 				if a.Type == "oauth2-authorization-code" {
 					if c.RefreshToken == "" {
@@ -90,7 +107,9 @@ func (p Provider) Apply(ctx context.Context, req *http.Request, a config.Auth, e
 				if err != nil {
 					return err
 				}
-				return p.Store.Save(id, c)
+				if err := p.Store.Save(id, c); err != nil {
+					return fmt.Errorf("renewed OAuth session could not be saved; run knok auth login again: %w", err)
+				}
 			}
 			return nil
 		})
@@ -248,8 +267,8 @@ func (p Provider) Status(ctx context.Context, host string, a config.Auth) (Statu
 		}
 		status.Saved = true
 		oauth := strings.HasPrefix(a.Type, "oauth2-")
-		status.Valid = (!oauth && (c.Secret != "" || c.AccessToken != "")) || (c.AccessToken != "" && !c.ExpiresAt.IsZero() && time.Now().Before(c.ExpiresAt))
-		status.CanRenew = c.RefreshToken != "" || (a.Type == "oauth2-client-credentials" && c.Secret != "")
+		status.Valid = (!oauth && (c.Secret != "" || c.AccessToken != "")) || (validToken(c.AccessToken) && !c.ExpiresAt.IsZero() && !needsRenewal(a, c, time.Now()))
+		status.CanRenew = canRenew(a, c)
 		if !c.ExpiresAt.IsZero() {
 			status.ExpiresAt = &c.ExpiresAt
 		}
