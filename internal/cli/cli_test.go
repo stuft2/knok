@@ -541,7 +541,7 @@ func TestHTTPFailureFlags(t *testing.T) {
 
 			path := filepath.Join(t.TempDir(), "response")
 			code, out, diagnostics := run(t, Runner{}, append(args, "--output", path)...)
-			content, err := os.ReadFile(path)
+			content, err := os.ReadFile(path) //nolint:gosec // The response path is under this test’s temporary directory.
 			_, body, ok = strings.Cut(string(content), "\r\n\r\n")
 			if err != nil || code != tc.code || out != "" || diagnostics != wantDiagnostics || !ok || body != wantBody {
 				t.Fatalf("exit %d, stdout %q, stderr %q, file %q, read error %v", code, out, diagnostics, content, err)
