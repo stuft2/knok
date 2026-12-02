@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -225,7 +226,7 @@ func TestIdentityIsolation(t *testing.T) {
 }
 func TestReadSecret(t *testing.T) {
 	for _, input := range []string{"", "\n", strings.Repeat("x", 64<<10+1)} {
-		if _, err := ReadSecret(strings.NewReader(input)); err == nil {
+		if _, err := ReadSecret(t.Context(), strings.NewReader(input)); err == nil {
 			t.Fatal("invalid input accepted")
 		}
 	}
@@ -241,12 +242,36 @@ func TestReadSecret(t *testing.T) {
 		{"spaces", "has trailing space \r\n", "has trailing space "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ReadSecret(strings.NewReader(tc.input))
+			got, err := ReadSecret(t.Context(), strings.NewReader(tc.input))
 			if err != nil || got != tc.want {
 				t.Fatalf("ReadSecret = %q, %v; want %q", got, err, tc.want)
 			}
 		})
 	}
+}
+
+func TestReadSecretLeavesSuccessfulInputOpen(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	input := &trackedSecretInput{Reader: strings.NewReader("password\n")}
+	got, err := ReadSecret(ctx, input)
+	cancel()
+	if err != nil || got != "password" {
+		t.Fatalf("ReadSecret = %q, %v", got, err)
+	}
+	if input.closed.Load() {
+		t.Fatal("successful credential read closed caller input")
+	}
+}
+
+type trackedSecretInput struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (in *trackedSecretInput) Close() error {
+	in.closed.Store(true)
+	return nil
 }
 
 func TestLogoutSerializesWithRefresh(t *testing.T) {

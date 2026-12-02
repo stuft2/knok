@@ -303,7 +303,7 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		}
 		var credentials *auth.Credentials
 		if o.ephemeral {
-			value, e := auth.ReadSecret(in)
+			value, e := auth.ReadSecret(ctx, in)
 			if e != nil {
 				return fail(1, e)
 			}

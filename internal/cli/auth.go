@@ -100,7 +100,7 @@ func (r Runner) runAuth(ctx context.Context, args []string, in io.Reader, out, e
 	case "login":
 		var value string
 		if secretStdin || tokenStdin {
-			value, err = auth.ReadSecret(in)
+			value, err = auth.ReadSecret(ctx, in)
 			if err != nil {
 				return fail(1, err)
 			}

@@ -41,9 +41,29 @@ func ValidateSecret(a config.Auth, value string) error {
 	return nil
 }
 
-// ReadSecret owns stdin only when explicitly requested; one trailing line ending is removed.
-func ReadSecret(in io.Reader) (string, error) {
+// ReadSecret removes one trailing CRLF or LF and preserves other whitespace.
+// For blocking input, callers must provide an io.ReadCloser whose Close unblocks
+// Read. Cancellation closes that input; successful reads leave it open.
+func ReadSecret(ctx context.Context, in io.Reader) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("credential input canceled: %w", err)
+	}
+	if closer, ok := in.(io.ReadCloser); ok {
+		closed := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(closed)
+			_ = closer.Close()
+		})
+		defer func() {
+			if !stop() {
+				<-closed
+			}
+		}()
+	}
 	b, err := io.ReadAll(io.LimitReader(in, (64<<10)+1))
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("credential input canceled: %w", err)
+	}
 	if err != nil || len(b) > 64<<10 {
 		return "", fmt.Errorf("credential input failed or exceeded 64 KiB")
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,10 +14,69 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stuft2/knok/internal/auth"
 	"github.com/stuft2/knok/internal/config"
 )
+
+func TestCredentialInputCancellation(t *testing.T) {
+	for _, login := range []bool{false, true} {
+		for _, deadline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("login=%t/deadline=%t", login, deadline), func(t *testing.T) {
+				path := configFile(t, "api.example", "      type: bearer\n")
+				in, writer, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = in.Close(); _ = writer.Close() })
+				ctx, cancel := context.WithCancel(t.Context())
+				if deadline {
+					cancel()
+					ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+				}
+				defer cancel()
+				args := []string{"--config", path, "--ephemeral", "--token-stdin", "https://api.example"}
+				if login {
+					args = []string{"auth", "login", "--config", path, "--host", "api.example", "--token-stdin"}
+				}
+				started := make(chan struct{})
+				input := &observedCredentialInput{ReadCloser: in, started: started}
+				done := make(chan int, 1)
+				go func() { done <- (Runner{}).Run(ctx, args, input, io.Discard, io.Discard) }()
+				select {
+				case <-started:
+				case <-time.After(time.Second):
+					t.Fatal("credential read did not start")
+				}
+				if !deadline {
+					cancel()
+				}
+				select {
+				case code := <-done:
+					if code != 1 {
+						t.Fatalf("exit code = %d, want 1", code)
+					}
+				case <-time.After(time.Second):
+					_ = writer.Close()
+					<-done
+					t.Fatal("credential read ignored cancellation or deadline")
+				}
+			})
+		}
+	}
+}
+
+type observedCredentialInput struct {
+	io.ReadCloser
+	started chan struct{}
+	once    sync.Once
+}
+
+func (in *observedCredentialInput) Read(b []byte) (int, error) {
+	in.once.Do(func() { close(in.started) })
+	return in.ReadCloser.Read(b)
+}
 
 func isolate(t *testing.T) {
 	t.Helper()
