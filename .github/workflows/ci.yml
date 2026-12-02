@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y gnome-keyring dbus-x11
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus-x11
           dbus-run-session -- bash -ec 'printf "%s" "knok-ci-test" | gnome-keyring-daemon --unlock; export KNOK_TEST_NATIVE_KEYRING=1; go test -race -timeout 60s ./internal/auth -run "^TestNativeKeyringSessionLifecycle$" -count=1'
       - name: Native keyring integration (macOS and Windows)
         if: runner.os != 'Linux'
