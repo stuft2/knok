@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,23 +27,18 @@ func yamlError(message string, err error) error {
 	return fmt.Errorf("%s", message)
 }
 
-type Secret struct {
-	Literal string   `json:"literal,omitempty"`
-	Env     string   `yaml:"env" json:"env,omitempty"`
-	Command []string `yaml:"command" json:"command,omitempty"`
-}
 type Auth struct {
-	Header          string   `yaml:"header" json:"header,omitempty"`
-	Key             Secret   `yaml:"key" json:"key,omitempty"`
 	Type            string   `yaml:"type" json:"type"`
-	Token           Secret   `yaml:"token" json:"token,omitempty"`
+	Header          string   `yaml:"header" json:"header,omitempty"`
 	Username        string   `yaml:"username" json:"username,omitempty"`
-	Password        Secret   `yaml:"password" json:"password,omitempty"`
 	TokenURL        string   `yaml:"token_url" json:"token_url,omitempty"`
-	ClientID        Secret   `yaml:"client_id" json:"client_id,omitempty"`
-	ClientSecret    Secret   `yaml:"client_secret" json:"client_secret,omitempty"`
+	AuthorizeURL    string   `yaml:"authorize_url" json:"authorize_url,omitempty"`
+	ClientID        string   `yaml:"client_id" json:"client_id,omitempty"`
 	Scopes          []string `yaml:"scopes" json:"scopes,omitempty"`
+	RedirectURI     string   `yaml:"redirect_uri" json:"redirect_uri,omitempty"`
 	TokenAuthMethod string   `yaml:"token_auth_method" json:"token_auth_method,omitempty"`
+	// PKCE defaults to S256. "disabled" is an explicit provider compatibility exception.
+	PKCE string `yaml:"pkce" json:"pkce,omitempty"`
 }
 type Host struct {
 	Auth Auth `yaml:"auth"`
@@ -69,14 +65,14 @@ func DefaultPath() (string, error) {
 }
 
 func Load(path string, explicit bool) (Config, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // The caller explicitly selects the local configuration file.
 	if os.IsNotExist(err) && !explicit {
-		return Config{Version: 1}, nil
+		return Config{Version: 2}, nil
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("open configuration: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return Parse(f)
 }
 
@@ -99,16 +95,16 @@ func Parse(r io.Reader) (Config, error) {
 		return c, err
 	}
 	var extra yaml.Node
-	if err := dec.Decode(&extra); err != io.EOF {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return c, fmt.Errorf("configuration must contain one YAML document")
 	}
 	strict := yaml.NewDecoder(bytes.NewReader(b))
 	strict.KnownFields(true)
 	if err := strict.Decode(&c); err != nil {
-		return c, yamlError("configuration contains an unknown field, duplicate key, or invalid value", err)
+		return c, yamlError("configuration contains an unknown field, duplicate key, or invalid value; remove legacy secret/source fields and use piped auth login (see docs/configuration.md)", err)
 	}
-	if c.Version != 1 {
-		return c, fmt.Errorf("configuration version must be 1")
+	if c.Version != 2 {
+		return c, fmt.Errorf("configuration version must be 2; migration required: remove secret fields and source references, then use auth login with stdin (see docs/configuration.md)")
 	}
 	hostLines := make(map[string]int)
 	if len(node.Content) > 0 {
@@ -177,65 +173,71 @@ func validHost(s string) bool {
 	if len(s) == 0 || len(s) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(s, ".") {
+	for label := range strings.SplitSeq(s, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 		for _, c := range label {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 				return false
 			}
 		}
 	}
 	return true
 }
-func (s Secret) present() bool { return s.Literal != "" || s.Env != "" || s.Command != nil }
-func (s Secret) valid() bool {
-	sources := 0
-	if s.Literal != "" {
-		sources++
-	}
-	if s.Env != "" {
-		sources++
-	}
-	if s.Command != nil {
-		sources++
-		if len(s.Command) == 0 || s.Command[0] == "" {
-			return false
-		}
-	}
-	return sources == 1
-}
 func (a *Auth) validate() error {
-	if a.Type != "api-key" && (a.Header != "" || a.Key.present()) {
-		return fmt.Errorf("API-key fields require api-key authentication")
+	oauth := a.Type == "oauth2-client-credentials" || a.Type == "oauth2-authorization-code"
+	if a.Type != "api-key" && a.Header != "" {
+		return fmt.Errorf("header requires api-key authentication")
+	}
+	if a.Type != "basic" && a.Username != "" {
+		return fmt.Errorf("username requires basic authentication")
+	}
+	if !oauth && (a.TokenURL != "" || a.ClientID != "" || a.AuthorizeURL != "" || a.RedirectURI != "" || a.TokenAuthMethod != "" || a.Scopes != nil || a.PKCE != "") {
+		return fmt.Errorf("OAuth fields require OAuth authentication")
 	}
 	switch a.Type {
 	case "api-key":
-		if !ValidAPIKeyHeader(a.Header) || !a.Key.valid() || a.Token.present() || a.Username != "" || a.Password.present() || a.hasOAuth() {
-			return fmt.Errorf("api-key requires only a valid header and key")
+		if !ValidAPIKeyHeader(a.Header) {
+			return fmt.Errorf("api-key requires a valid header")
 		}
 	case "bearer":
-		if !a.Token.valid() || a.Username != "" || a.Password.present() || a.hasOAuth() {
-			return fmt.Errorf("bearer requires only a token")
-		}
 	case "basic":
-		if a.Username == "" || strings.Contains(a.Username, ":") || !a.Password.valid() || a.Token.present() || a.hasOAuth() {
-			return fmt.Errorf("basic requires a username and password")
+		if a.Username == "" || strings.ContainsAny(a.Username, ":\r\n") {
+			return fmt.Errorf("basic requires a valid username")
 		}
-	case "oauth2-client-credentials":
-		if !a.ClientID.valid() || !a.ClientSecret.valid() || a.Token.present() || a.Username != "" || a.Password.present() {
-			return fmt.Errorf("OAuth requires client_id and client_secret")
+	case "oauth2-client-credentials", "oauth2-authorization-code":
+		if a.ClientID == "" {
+			return fmt.Errorf("OAuth requires a literal client_id")
 		}
-		u, err := url.Parse(a.TokenURL)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		if !httpsEndpoint(a.TokenURL) {
 			return fmt.Errorf("token_url must be an absolute HTTPS URL without userinfo or fragment")
 		}
 		if a.TokenAuthMethod == "" {
 			a.TokenAuthMethod = "client_secret_basic"
+			if a.Type == "oauth2-authorization-code" {
+				a.TokenAuthMethod = "none"
+			}
 		}
-		if a.TokenAuthMethod != "client_secret_basic" && a.TokenAuthMethod != "client_secret_post" {
+		if a.TokenAuthMethod != "client_secret_basic" && a.TokenAuthMethod != "client_secret_post" && (a.Type != "oauth2-authorization-code" || a.TokenAuthMethod != "none") {
 			return fmt.Errorf("invalid token_auth_method")
+		}
+		if a.Type == "oauth2-authorization-code" {
+			if !httpsEndpoint(a.AuthorizeURL) {
+				return fmt.Errorf("authorize_url must be an absolute HTTPS URL without userinfo or fragment")
+			}
+			u, err := url.Parse(a.RedirectURI)
+			if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() == "" || u.Path == "" {
+				return fmt.Errorf("redirect_uri must be an HTTP loopback IP URL with explicit port and path")
+			}
+			if a.PKCE == "" {
+				a.PKCE = "S256"
+			}
+			if a.PKCE != "S256" && a.PKCE != "disabled" {
+				return fmt.Errorf("pkce must be S256 or explicitly disabled for provider compatibility")
+			}
+		} else if a.AuthorizeURL != "" || a.RedirectURI != "" || a.PKCE != "" {
+			return fmt.Errorf("browser fields require authorization-code authentication")
 		}
 		for _, s := range a.Scopes {
 			if s == "" {
@@ -252,8 +254,9 @@ func (a *Auth) validate() error {
 	}
 	return nil
 }
-func (a Auth) hasOAuth() bool {
-	return a.TokenURL != "" || a.ClientID.present() || a.ClientSecret.present() || a.Scopes != nil || a.TokenAuthMethod != ""
+func httpsEndpoint(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
 
 // ValidAPIKeyHeader excludes transport-controlled headers.
@@ -262,7 +265,7 @@ func ValidAPIKeyHeader(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^`|~", c)) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^`|~", c) {
 			return false
 		}
 	}

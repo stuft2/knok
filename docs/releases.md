@@ -55,7 +55,7 @@ See [Release Please's token documentation](https://github.com/googleapis/release
 
 ## Build archives locally
 
-Requires Go 1.27+, Bash, `tar`, `zip`, and either `sha256sum` or `shasum`:
+Requires Go 1.27.4+, Bash, `tar`, `zip`, and either `sha256sum` or `shasum`:
 
 ```sh
 bash scripts/build-release.sh v0.1.0

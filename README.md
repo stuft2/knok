@@ -2,9 +2,12 @@
 
 ## Overview
 
-knok is an HTTP command-line client with authentication selected automatically
-from exact-host entries in a YAML configuration file. It supports header-based API keys, Bearer tokens,
-Basic authentication, and OAuth2 client credentials with a persistent token cache.
+knok is an HTTP command-line client that selects authentication by hostname
+from a YAML configuration file. It supports API keys in HTTP headers, Bearer
+tokens, HTTP Basic authentication, and OAuth 2.0 client credentials and browser
+login. OAuth access tokens are refreshed automatically. Supply credentials
+through standard input and save them in encrypted sessions, or use them for a
+single request. Configuration files contain no secrets.
 
 **Status:** v0 development. The configuration and command interface may change.
 
@@ -36,7 +39,7 @@ download commands, checksum verification, and Windows setup.
 
 ### With Go
 
-Requires Go 1.27 or newer:
+Requires Go 1.27.4 or newer:
 
 ```sh
 go install github.com/stuft2/knok/cmd/knok@latest
@@ -62,34 +65,46 @@ Put authentication settings in `~/.config/knok/config.yaml` (or
 `$XDG_CONFIG_HOME/knok/config.yaml`):
 
 ```yaml
-version: 1
+version: 2
 hosts:
   api.example.com:
     auth:
       type: bearer
-      token:
-        env: EXAMPLE_API_TOKEN
 ```
 
-Secrets can come from environment variables, external commands, or literal YAML
-strings. Environment variables and commands are recommended. See
-[configuration and authentication](docs/configuration.md)
-and the [example configuration](examples/config.yaml) for all auth methods.
+Pipe a token from your password manager to save an encrypted session:
 
-Use `knok --help` for options and `knok cache clear` to discard cached OAuth
-tokens. Response bodies go to stdout; diagnostics go to stderr. Completed HTTP
-responses, including 4xx and 5xx, exit successfully. Runtime failures exit 1;
-invalid arguments or configuration exit 2.
+```sh
+op read 'op://Work/Example/token' |
+  knok auth login --host api.example.com --token-stdin
+knok https://api.example.com/users
+knok auth status --host api.example.com
+knok auth logout --host api.example.com
+```
+
+Use `--secret-stdin` for HTTP Basic passwords, API keys, and OAuth client secrets.
+For a single request, combine `--token-stdin` or `--secret-stdin` with
+`--ephemeral`. This mode uses credentials in memory without accessing saved
+sessions or the OS keyring. Saved sessions require access to the OS keyring.
+See [configuration and authentication](docs/configuration.md) for browser login,
+headless operation, and migration from configuration version 1. The
+[example configuration](examples/config.yaml) includes all authentication methods.
+
+Use `knok --help` to list options and `knok cache clear` to remove legacy
+plaintext token caches. Response bodies go to standard output, and diagnostics
+go to standard error. A completed HTTP response returns exit status 0, including
+4xx and 5xx responses. Runtime failures return 1; invalid arguments or
+configuration return 2.
 
 ### API keys
 
-Use `type: api-key`, `header: X-API-Key`, and a `key` credential source
-to configure header-based API authentication. See the
+Use `type: api-key` and `header: X-API-Key`, then pipe a key into
+`knok auth login --host HOST --secret-stdin`. See the
 [API-key configuration guide](docs/configuration.md#api-keys) for examples.
 
 ## How to Build Locally
 
-Requires Go 1.27 or newer.
+Requires Go 1.27.4 or newer.
 
 ```sh
 git clone git@github.com:stuft2/knok.git
@@ -106,11 +121,14 @@ Linux, and Windows (amd64 and arm64). See [release instructions](docs/releases.m
 
 ## Architectural Overview
 
-The CLI composes configuration parsing, credential resolution, OAuth token caching,
-and Go's `net/http` client. YAML parsing is the only third-party runtime dependency.
-Configured authentication requires HTTPS. Redirect following is opt-in and limited
-to the original origin. No curl executable, libcurl, browser login, wildcard host
-matching, or automatic request retries are used in v0.
+The CLI uses Go's `net/http` client, parses configuration without secret values,
+and stores encrypted sessions with keys in the OS keyring. It handles OAuth
+authorization and token refresh. Runtime dependencies provide YAML parsing and
+OS keyring integration.
+
+Configured authentication requires HTTPS. Redirects must be enabled explicitly
+and are restricted to the original origin. The CLI does not use curl or libcurl,
+match wildcard hosts, or retry requests at the application level.
 
 ## How to Test
 

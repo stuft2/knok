@@ -1,31 +1,32 @@
-version: 1
+version: 2
 hosts:
   api.example.com:
     auth:
       type: oauth2-client-credentials
       token_url: https://auth.example.com/oauth/token
       client_id: my-client
-      client_secret:
-        env: EXAMPLE_CLIENT_SECRET
       scopes: [read]
       token_auth_method: client_secret_basic
 
   downloads.example.com:
     auth:
       type: bearer
-      token:
-        command: [op, read, "op://Work/Downloads/token"]
 
   legacy.example.com:
     auth:
       type: basic
       username: stuft2
-      password:
-        env: LEGACY_PASSWORD
 
   service.example.com:
     auth:
       type: api-key
       header: X-API-Key
-      key:
-        env: SERVICE_API_KEY
+
+  school.instructure.com:
+    auth:
+      type: oauth2-authorization-code
+      authorize_url: https://school.instructure.com/login/oauth2/auth
+      token_url: https://school.instructure.com/login/oauth2/token
+      client_id: registered-client-id
+      redirect_uri: http://127.0.0.1:8765/callback
+      token_auth_method: client_secret_post

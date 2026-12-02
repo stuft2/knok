@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,8 @@ import (
 var Version = "v0-dev"
 
 const usage = `Usage: knok [options] URL
-       knok cache clear
+       knok auth login|status|logout --host HOST [--config FILE]
+       knok cache clear  (legacy plaintext cache only)
 
 HTTP requests with exact-host authentication from YAML configuration.
 
@@ -32,6 +34,9 @@ HTTP requests with exact-host authentication from YAML configuration.
       --timeout DURATION Overall timeout (default 30s; seconds also accepted)
       --config FILE      Read this configuration instead of the default
       --no-auth          Disable configured authentication
+      --token-stdin      Read a Bearer/access token for an ephemeral request
+      --secret-stdin     Read a password, API key, or client secret
+      --ephemeral        Use piped credentials in memory; no saved-session access
       --help             Show help
       --version          Show version
 `
@@ -41,6 +46,7 @@ type options struct {
 	headers                                           []string
 	hasData, include, location, noAuth, help, version bool
 	timeout                                           time.Duration
+	tokenStdin, secretStdin, ephemeral                bool
 }
 
 func parse(args []string) (options, error) {
@@ -61,7 +67,7 @@ func parse(args []string) (options, error) {
 		}
 		name, value, hasValue := strings.Cut(arg, "=")
 		switch name {
-		case "--help", "--version", "--no-auth", "-i", "--include", "-L", "--location":
+		case "--help", "--version", "--no-auth", "--token-stdin", "--secret-stdin", "--ephemeral", "-i", "--include", "-L", "--location":
 			if hasValue {
 				return o, fmt.Errorf("option does not accept a value")
 			}
@@ -72,6 +78,12 @@ func parse(args []string) (options, error) {
 				o.version = true
 			case "--no-auth":
 				o.noAuth = true
+			case "--token-stdin":
+				o.tokenStdin = true
+			case "--secret-stdin":
+				o.secretStdin = true
+			case "--ephemeral":
+				o.ephemeral = true
 			case "-i", "--include":
 				o.include = true
 			default:
@@ -129,16 +141,31 @@ func parse(args []string) (options, error) {
 	if !o.help && !o.version && o.url == "" {
 		return o, fmt.Errorf("expected exactly one URL")
 	}
+	if !o.help && !o.version {
+		if o.tokenStdin && o.secretStdin {
+			return o, fmt.Errorf("credential stdin options are mutually exclusive")
+		}
+		if (o.tokenStdin || o.secretStdin) != o.ephemeral {
+			return o, fmt.Errorf("request credential input requires --ephemeral and exactly one stdin credential option")
+		}
+		if o.ephemeral && (o.noAuth || (o.hasData && o.data == "@-")) {
+			return o, fmt.Errorf("credential stdin conflicts with --no-auth or request-body stdin")
+		}
+	}
 	return o, nil
 }
 
 // Runner permits callers to supply a configured transport (for example in offline tests).
 // Redirect and timeout policy are always controlled by knok.
-type Runner struct{ Client *http.Client }
+type Runner struct {
+	Client      *http.Client
+	Store       *auth.Store
+	OpenBrowser func(context.Context, string) error
+}
 
 func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
-	fail := func(code int, err error) int { fmt.Fprintln(errOut, "knok:", err); return code }
-	if len(args) == 2 && args[0] == "cache" && args[1] == "clear" {
+	fail := func(code int, err error) int { _, _ = fmt.Fprintln(errOut, "knok:", err); return code }
+	if len(args) == 2 && args[0] == "cache" && args[1] == "clear" { //nolint:gosec // Both indexes are guarded by the length check.
 		c, err := auth.DefaultCache()
 		if err != nil {
 			return fail(1, fmt.Errorf("locate token cache"))
@@ -148,23 +175,30 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		}
 		return 0
 	}
+	if len(args) > 0 && args[0] == "auth" {
+		return r.runAuth(ctx, args[1:], in, out, errOut)
+	}
 	o, err := parse(args)
 	if err != nil {
 		return fail(2, err)
 	}
 	if o.help {
-		fmt.Fprint(out, usage)
+		if _, err := fmt.Fprint(out, usage); err != nil {
+			return fail(1, fmt.Errorf("write help"))
+		}
 		return 0
 	}
 	if o.version {
-		fmt.Fprintln(out, "knok", Version)
+		if _, err := fmt.Fprintln(out, "knok", Version); err != nil {
+			return fail(1, fmt.Errorf("write version"))
+		}
 		return 0
 	}
 	u, err := url.Parse(o.url)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
 		return fail(2, fmt.Errorf("URL must be absolute HTTP(S), without userinfo or fragment"))
 	}
-	if _, err := http.NewRequest("GET", u.String(), nil); err != nil {
+	if _, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil); err != nil {
 		return fail(2, fmt.Errorf("invalid request URL"))
 	}
 	path := o.config
@@ -190,7 +224,7 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 			if err != nil {
 				return fail(1, fmt.Errorf("open request body: %w", err))
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			body = f
 		default:
 			body = strings.NewReader(o.data)
@@ -250,14 +284,36 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		}
 		return nil
 	}
+	if o.ephemeral && (!matched || explicitKey || len(req.Header.Values("Authorization")) > 0) {
+		return fail(2, fmt.Errorf("ephemeral credentials require a configured host and no explicit authentication header"))
+	}
+	if o.tokenStdin && h.Auth.Type != "bearer" && h.Auth.Type != "oauth2-authorization-code" && h.Auth.Type != "oauth2-client-credentials" {
+		return fail(2, fmt.Errorf("--token-stdin requires Bearer or OAuth authentication"))
+	}
+	if o.secretStdin && (h.Auth.Type == "bearer" || h.Auth.Type == "oauth2-authorization-code") {
+		return fail(2, fmt.Errorf("use --token-stdin for ephemeral Bearer or authorization-code requests"))
+	}
 	if matched && !o.noAuth && !explicitKey && len(req.Header.Values("Authorization")) == 0 {
-		cache, err := auth.DefaultCache()
-		if err != nil {
-			cache = auth.Cache{}
-			fmt.Fprintln(errOut, "knok: token cache unavailable")
+		if u.Scheme != "https" {
+			return fail(1, fmt.Errorf("configured authentication requires HTTPS"))
 		}
-		cache.Warn = func(s string) { fmt.Fprintln(errOut, "knok:", s) }
-		if err := (auth.Provider{Client: &client, Cache: cache}).Apply(ctx, req, h.Auth); err != nil {
+		store := r.Store
+		if store == nil && !o.ephemeral {
+			store = auth.DefaultStore(path)
+		}
+		var credentials *auth.Credentials
+		if o.ephemeral {
+			value, e := auth.ReadSecret(ctx, in)
+			if e != nil {
+				return fail(1, e)
+			}
+			credentials = &auth.Credentials{Secret: value}
+			if o.tokenStdin {
+				credentials.Secret = ""
+				credentials.AccessToken = value
+			}
+		}
+		if err := (auth.Provider{Client: &client, Store: store}).Apply(ctx, req, h.Auth, credentials); err != nil {
 			return fail(1, err)
 		}
 	}
@@ -267,12 +323,13 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		if ctx.Err() != nil {
 			return fail(1, fmt.Errorf("request timed out or was canceled"))
 		}
-		if e, ok := err.(*url.Error); ok && (e.Err.Error() == "cross-origin redirect blocked" || e.Err.Error() == "redirect limit exceeded") {
+		var e *url.Error
+		if errors.As(err, &e) && (e.Err.Error() == "cross-origin redirect blocked" || e.Err.Error() == "redirect limit exceeded") {
 			return fail(1, e.Err)
 		}
 		return fail(1, fmt.Errorf("HTTP request failed"))
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	dst := out
 	var file *os.File
 	if o.output != "" && o.output != "-" {
@@ -280,7 +337,7 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		if err != nil {
 			return fail(1, fmt.Errorf("open response output: %w", err))
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		dst = file
 	}
 	if o.include {
@@ -309,7 +366,7 @@ func headerName(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^_`|~", c) {
 			return false
 		}
 	}
