@@ -53,6 +53,8 @@ func TestRequestCLI(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Response", "yes")
 		w.WriteHeader(http.StatusTeapot)
 		testWrite(t, w, b.String())
@@ -416,7 +418,9 @@ func TestEphemeralClientCredentialsAndBasic(t *testing.T) {
 
 func testWrite(t *testing.T, w http.ResponseWriter, value string) {
 	t.Helper()
-	if _, err := fmt.Fprint(w, value); err != nil {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if _, err := fmt.Fprint(w, value); err != nil { //nolint:gosec // Test-only echo preserves exact response bytes; the response is plain text, not HTML.
 		t.Error(err)
 	}
 }
