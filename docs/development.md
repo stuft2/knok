@@ -11,12 +11,13 @@ go test -race ./...
 go build -o knok ./cmd/knok
 ```
 
-The tests use local HTTP/TLS servers, injected browser callbacks and keyrings,
-and temporary configuration/session directories. They cover host selection,
-nonsecret schema migration, credential isolation, token responses, PKCE/state,
-refresh-token rotation, refresh/logout concurrency, encryption and tampering,
-ephemeral nonpersistence, redirect boundaries, streaming, and exit codes. No live
-accounts, native keyring, or real browser are required by the default tests.
+Tests use local HTTP and TLS servers, test implementations of browser callbacks
+and keyrings, and temporary configuration and session directories. They cover
+host selection, configuration migration, credential isolation, token responses,
+PKCE and state validation, refresh token rotation, concurrent refresh and logout,
+encryption, tampering, ephemeral credentials, redirect restrictions, streaming,
+and exit status. The default tests do not require live accounts, a native
+keyring, or a browser.
 
 With the Go vulnerability scanner installed:
 
@@ -58,10 +59,10 @@ Go's standard library has no YAML parser. JSON would require changing the chosen
 format; maintaining a YAML subset parser would add unnecessary grammar and
 security maintenance.
 
-The parser is confined to `internal/config`. It decodes application-owned data;
-configuration never executes credential commands. Its primary
-risks are resource exhaustion and unexpected interpretation, controlled by input
-and nesting limits, rejecting unsupported syntax and fields, and parser tests.
+The parser is confined to `internal/config` and decodes application-owned data.
+Configuration does not execute commands to retrieve credentials. Input and
+nesting limits, rejection of unsupported syntax and fields, and parser tests
+address the risks of resource exhaustion and unexpected interpretation.
 Keep the exact version pinned and rerun vulnerability scanning for changes.
 Replacing it requires adapting that parser boundary and retaining its tests; no
 session migration is needed. This review records the existing GoBook proposal
@@ -71,17 +72,17 @@ rather than creating a duplicate dependency ADR.
 
 `github.com/zalando/go-keyring v0.2.8` (MIT) provides native macOS Keychain,
 Windows Credential Manager, and Linux Secret Service integration. Its platform
-dependencies are pinned in go.mod/go.sum.
-Only a random 32-byte vault encryption key is stored there, avoiding native
-secret-size limits for larger OAuth tokens. The dependency is confined to
-`internal/auth/store.go` behind an injectable interface. No shell or configured
-credential command is executed; macOS integration invokes `/usr/bin/security`
-and supplies key material through its stdin, not its process arguments.
+dependencies are pinned in go.mod/go.sum. The keyring stores a random 32-byte
+vault encryption key, which avoids native storage limits for larger OAuth
+tokens. The dependency is confined to `internal/auth/store.go` behind an
+interface that tests can replace. It does not execute a shell or commands from
+configuration. On macOS, it invokes `/usr/bin/security` and supplies key material
+through standard input without including it in process arguments.
 
-To smoke-test a real platform store, use a dedicated synthetic host/config and
-pipe a synthetic token into `auth login`, inspect `auth status`, and run
-`auth logout`. This explicitly changes the user's native credential store and
-is not part of automated testing. Linux requires a Secret Service session;
-Windows/macOS require an accessible user credential store. There is no plaintext
-fallback. Cross-compilation verifies the adapters build, not their runtime OS
-behavior.
+To test a native credential store, create a separate configuration for a test
+host and pipe a test token into `auth login`. Check `auth status`, then run
+`auth logout`. This procedure modifies the user's credential store and is not
+part of the automated tests. Linux requires a Secret Service session. Windows
+and macOS require access to the user's credential store. Storage failures do
+not fall back to plaintext. Cross-compilation checks that platform adapters
+build; it does not verify their behavior on the target OS.
