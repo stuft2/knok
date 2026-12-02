@@ -19,16 +19,21 @@ import (
 )
 
 func OpenBrowser(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("invalid browser authorization URL")
+	}
+	raw = u.String()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.CommandContext(ctx, "open", raw)
+		cmd = exec.CommandContext(ctx, "open", raw) //nolint:gosec // Validated HTTPS URL is passed as a single argument to a fixed executable, without a shell.
 	case "windows":
-		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", raw)
+		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", raw) //nolint:gosec // Validated HTTPS URL is passed as a single argument to a fixed executable, without a shell.
 	default:
-		cmd = exec.CommandContext(ctx, "xdg-open", raw)
+		cmd = exec.CommandContext(ctx, "xdg-open", raw) //nolint:gosec // Validated HTTPS URL is passed as a single argument to a fixed executable, without a shell.
 	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("could not open browser")
@@ -62,11 +67,11 @@ func (p Provider) browserLogin(ctx context.Context, a config.Auth, c Credentials
 	if err != nil {
 		return Credentials{}, err
 	}
-	listener, err := net.Listen("tcp", redirect.Host)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", redirect.Host)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("listen for OAuth callback; check redirect port availability")
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	redirect.Host = listener.Addr().String()
 	query := authorize.Query()
 	query.Set("client_id", a.ClientID)
@@ -96,34 +101,34 @@ func (p Provider) browserLogin(ctx context.Context, a config.Auth, c Credentials
 			return
 		}
 		if r.Method != "GET" {
-			w.WriteHeader(405)
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(q["state"]) != 1 || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
-			http.Error(w, "Invalid authorization state.", 400)
+			http.Error(w, "Invalid authorization state.", http.StatusBadRequest)
 			return
 		}
 		var cb callback
 		if len(q["error"]) > 0 {
 			cb.err = fmt.Errorf("OAuth authorization was denied or failed")
 		} else if len(q["code"]) != 1 || q.Get("code") == "" {
-			http.Error(w, "Missing authorization code.", 400)
+			http.Error(w, "Missing authorization code.", http.StatusBadRequest)
 			return
 		} else {
 			cb.code = q.Get("code")
 		}
 		select {
 		case result <- cb:
-			fmt.Fprintln(w, "Authorization received. You may close this tab.")
+			_, _ = fmt.Fprintln(w, "Authorization received. You may close this tab.")
 		default:
-			http.Error(w, "Authorization already received.", 409)
+			http.Error(w, "Authorization already received.", http.StatusConflict)
 		}
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	open := p.OpenBrowser
 	if open == nil {
 		open = OpenBrowser
@@ -136,7 +141,11 @@ func (p Provider) browserLogin(ctx context.Context, a config.Auth, c Credentials
 	select {
 	case <-ctx.Done():
 		return Credentials{}, fmt.Errorf("OAuth login timed out or canceled")
-	case <-serveErr:
+	case err := <-serveErr:
+		if err == nil {
+			return Credentials{}, fmt.Errorf("OAuth callback listener stopped")
+		}
+		// Do not expose listener errors, which may contain sensitive request details.
 		return Credentials{}, fmt.Errorf("OAuth callback listener stopped")
 	case cb := <-result:
 		if cb.err != nil {
