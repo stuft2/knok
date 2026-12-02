@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type memoryKeys struct {
@@ -173,5 +175,70 @@ func TestRelativeConfigurationStorePath(t *testing.T) {
 	s := DefaultStore("config.yaml")
 	if !filepath.IsAbs(s.Dir) {
 		t.Fatal("relative --config must resolve to an absolute store path")
+	}
+}
+
+func TestSessionLockReleasedAfterProcessExit(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("native locking unavailable")
+	}
+	id := strings.Repeat("e", 64)
+	if dir := os.Getenv("KNOK_TEST_LOCK_DIR"); dir != "" {
+		s := &Store{Dir: dir, Keys: &memoryKeys{values: map[string]string{}}}
+		err := s.WithLock(context.Background(), id, func() error {
+			os.Exit(0)
+			return nil
+		})
+		t.Fatal("child did not exit while holding lock", err)
+	}
+	s := testStore(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSessionLockReleasedAfterProcessExit$")
+	cmd.Env = append(os.Environ(), "KNOK_TEST_LOCK_DIR="+s.Dir)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child failed: %v: %s", err, output)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.WithLock(ctx, id, func() error { return nil }); err != nil {
+		t.Fatal("lock survived process exit", err)
+	}
+}
+
+func TestNativeKeyringSessionLifecycle(t *testing.T) {
+	if os.Getenv("KNOK_TEST_NATIVE_KEYRING") != "1" {
+		t.Skip("native keyring integration is opt-in")
+	}
+	s := &Store{Dir: filepath.Join(t.TempDir(), "sessions"), Keys: NativeKeys{}}
+	id := strings.Repeat("f", 64)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		if err := s.WithLock(ctx, id, func() error { return s.Delete(id) }); err != nil {
+			t.Error("keyring cleanup failed", err)
+		}
+	})
+	err := s.WithLock(ctx, id, func() error {
+		for _, token := range []string{"test-initial", "test-renewed"} {
+			if err := s.Save(id, Credentials{AccessToken: token}); err != nil {
+				return err
+			}
+			reopened := &Store{Dir: s.Dir, Keys: NativeKeys{}}
+			got, err := reopened.Load(id)
+			if err != nil {
+				return err
+			}
+			if got.AccessToken != token {
+				return errors.New("native keyring round trip mismatch")
+			}
+		}
+		return s.Delete(id)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(id); !errors.Is(err, ErrSessionMissing) {
+		t.Fatal("session survived logout", err)
+	}
+	if _, err := s.Keys.Get("knok.sessions.v2", s.account(id)); !errors.Is(err, ErrKeyMissing) {
+		t.Fatal("native key survived logout", err)
 	}
 }
