@@ -239,11 +239,22 @@ func (s *Store) Save(id string, c Credentials) error {
 	}
 	b := append([]byte("KNK2"), nonce...)
 	b = g.Seal(b, nonce, plain, []byte(id))
-	f, err := os.CreateTemp(s.Dir, ".session-*")
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return fmt.Errorf("open protected session directory")
+	}
+	defer func() { _ = root.Close() }()
+	// Use a random, exclusive temporary name within the same directory root.
+	tempNonce := make([]byte, 16)
+	if _, err := rand.Read(tempNonce); err != nil {
+		return fmt.Errorf("generate temporary session name")
+	}
+	tempName := ".session-" + hex.EncodeToString(tempNonce)
+	f, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("create protected session")
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
+	defer func() { _ = root.Remove(tempName) }()
 	_, err = f.Write(b)
 	if err == nil {
 		err = f.Sync()
@@ -253,7 +264,7 @@ func (s *Store) Save(id string, c Credentials) error {
 		err = ce
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = root.Rename(tempName, id+".enc")
 	}
 	if err != nil {
 		return fmt.Errorf("save protected session")
