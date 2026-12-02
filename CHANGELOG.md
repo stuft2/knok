@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/stuft2/knok/compare/v0.3.0...v0.4.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth:** configuration version 1 and literal, environment, and command credential sources are no longer accepted. Migrate to version 2 and use piped login or ephemeral credentials.
+
+### Features
+
+* **auth:** add OAuth login and encrypted credential storage ([#15](https://github.com/stuft2/knok/issues/15)) ([c8f0cb3](https://github.com/stuft2/knok/commit/c8f0cb3025076983b337c53923f770c926f2424d))
+
 ## [0.3.0](https://github.com/stuft2/knok/compare/v0.2.0...v0.3.0) (2026-11-06)
 
 
