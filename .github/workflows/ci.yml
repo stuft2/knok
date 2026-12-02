@@ -41,5 +41,17 @@ jobs:
           bash -n scripts/build-release.sh
       - name: Test
         run: go test -race -timeout 120s ./...
+      - name: Native keyring integration (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring dbus-x11
+          dbus-run-session -- bash -ec 'printf "%s" "knok-ci-test" | gnome-keyring-daemon --unlock; export KNOK_TEST_NATIVE_KEYRING=1; go test -race -timeout 60s ./internal/auth -run "^TestNativeKeyringSessionLifecycle$" -count=1'
+      - name: Native keyring integration (macOS and Windows)
+        if: runner.os != 'Linux'
+        env:
+          KNOK_TEST_NATIVE_KEYRING: '1'
+        run: go test -race -timeout 60s ./internal/auth -run "^TestNativeKeyringSessionLifecycle$" -count=1
       - name: Build
         run: go build -trimpath -o knok ./cmd/knok
