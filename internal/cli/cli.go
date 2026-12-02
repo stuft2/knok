@@ -30,6 +30,8 @@ HTTP requests with exact-host authentication from YAML configuration.
   -d, --data DATA         Body: literal text, @file, or @- for stdin
   -i, --include           Include final response status and headers
   -o, --output FILE       Write response to FILE (- means stdout)
+  -f, --fail              Exit 22 on HTTP status >= 400 and suppress the body
+      --fail-with-body    Exit 22 on HTTP status >= 400 and keep the body
   -L, --location          Follow up to ten same-origin redirects
       --timeout DURATION Overall timeout (default 30s; seconds also accepted)
       --config FILE      Read this configuration instead of the default
@@ -42,6 +44,7 @@ HTTP requests with exact-host authentication from YAML configuration.
 `
 
 type options struct {
+	failHTTP, failWithBody                            bool
 	url, method, data, output, config                 string
 	headers                                           []string
 	hasData, include, location, noAuth, help, version bool
@@ -67,7 +70,7 @@ func parse(args []string) (options, error) {
 		}
 		name, value, hasValue := strings.Cut(arg, "=")
 		switch name {
-		case "--help", "--version", "--no-auth", "--token-stdin", "--secret-stdin", "--ephemeral", "-i", "--include", "-L", "--location":
+		case "--help", "--version", "--no-auth", "--token-stdin", "--secret-stdin", "--ephemeral", "-i", "--include", "-L", "--location", "-f", "--fail", "--fail-with-body":
 			if hasValue {
 				return o, fmt.Errorf("option does not accept a value")
 			}
@@ -86,8 +89,12 @@ func parse(args []string) (options, error) {
 				o.ephemeral = true
 			case "-i", "--include":
 				o.include = true
-			default:
+			case "-L", "--location":
 				o.location = true
+			case "-f", "--fail":
+				o.failHTTP = true
+			case "--fail-with-body":
+				o.failWithBody = true
 			}
 		case "-X", "--request", "-H", "--header", "-d", "--data", "-o", "--output", "--config", "--timeout":
 			if !hasValue {
@@ -137,6 +144,9 @@ func parse(args []string) (options, error) {
 		default:
 			return o, fmt.Errorf("unknown option (see --help)")
 		}
+	}
+	if o.failHTTP && o.failWithBody {
+		return o, fmt.Errorf("--fail and --fail-with-body are mutually exclusive")
 	}
 	if !o.help && !o.version && o.url == "" {
 		return o, fmt.Errorf("expected exactly one URL")
@@ -351,13 +361,19 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 			return fail(1, fmt.Errorf("write response headers"))
 		}
 	}
-	if _, err := io.Copy(dst, res.Body); err != nil {
-		return fail(1, fmt.Errorf("read or write response body failed"))
+	httpError := res.StatusCode >= http.StatusBadRequest
+	if !httpError || !o.failHTTP {
+		if _, err := io.Copy(dst, res.Body); err != nil {
+			return fail(1, fmt.Errorf("read or write response body failed"))
+		}
 	}
 	if file != nil {
 		if err := file.Close(); err != nil {
 			return fail(1, fmt.Errorf("close response output failed"))
 		}
+	}
+	if httpError && (o.failHTTP || o.failWithBody) {
+		return fail(22, fmt.Errorf("HTTP status %d", res.StatusCode))
 	}
 	return 0
 }
