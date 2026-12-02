@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -163,8 +164,8 @@ type Runner struct {
 }
 
 func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
-	fail := func(code int, err error) int { fmt.Fprintln(errOut, "knok:", err); return code }
-	if len(args) == 2 && args[0] == "cache" && args[1] == "clear" {
+	fail := func(code int, err error) int { _, _ = fmt.Fprintln(errOut, "knok:", err); return code }
+	if len(args) == 2 && args[0] == "cache" && args[1] == "clear" { //nolint:gosec // Both indexes are guarded by the length check.
 		c, err := auth.DefaultCache()
 		if err != nil {
 			return fail(1, fmt.Errorf("locate token cache"))
@@ -182,18 +183,22 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		return fail(2, err)
 	}
 	if o.help {
-		fmt.Fprint(out, usage)
+		if _, err := fmt.Fprint(out, usage); err != nil {
+			return fail(1, fmt.Errorf("write help"))
+		}
 		return 0
 	}
 	if o.version {
-		fmt.Fprintln(out, "knok", Version)
+		if _, err := fmt.Fprintln(out, "knok", Version); err != nil {
+			return fail(1, fmt.Errorf("write version"))
+		}
 		return 0
 	}
 	u, err := url.Parse(o.url)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
 		return fail(2, fmt.Errorf("URL must be absolute HTTP(S), without userinfo or fragment"))
 	}
-	if _, err := http.NewRequest("GET", u.String(), nil); err != nil {
+	if _, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil); err != nil {
 		return fail(2, fmt.Errorf("invalid request URL"))
 	}
 	path := o.config
@@ -219,7 +224,7 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 			if err != nil {
 				return fail(1, fmt.Errorf("open request body: %w", err))
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			body = f
 		default:
 			body = strings.NewReader(o.data)
@@ -318,12 +323,13 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		if ctx.Err() != nil {
 			return fail(1, fmt.Errorf("request timed out or was canceled"))
 		}
-		if e, ok := err.(*url.Error); ok && (e.Err.Error() == "cross-origin redirect blocked" || e.Err.Error() == "redirect limit exceeded") {
+		var e *url.Error
+		if errors.As(err, &e) && (e.Err.Error() == "cross-origin redirect blocked" || e.Err.Error() == "redirect limit exceeded") {
 			return fail(1, e.Err)
 		}
 		return fail(1, fmt.Errorf("HTTP request failed"))
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	dst := out
 	var file *os.File
 	if o.output != "" && o.output != "-" {
@@ -331,7 +337,7 @@ func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOu
 		if err != nil {
 			return fail(1, fmt.Errorf("open response output: %w", err))
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		dst = file
 	}
 	if o.include {
@@ -360,7 +366,7 @@ func headerName(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^_`|~", c) {
 			return false
 		}
 	}
