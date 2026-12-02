@@ -160,7 +160,7 @@ func parse(args []string) (options, error) {
 type Runner struct {
 	Client      *http.Client
 	Store       *auth.Store
-	OpenBrowser func(string) error
+	OpenBrowser func(context.Context, string) error
 }
 
 func (r Runner) Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
