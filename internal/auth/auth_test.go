@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,10 @@ func TestClientCredentialsAndProtectedReuse(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				r.ParseForm()
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+					return
+				}
 				if r.Form.Get("grant_type") != "client_credentials" || r.Form.Get("scope") != "read write" {
 					t.Error("incorrect grant")
 				}
@@ -35,7 +39,7 @@ func TestClientCredentialsAndProtectedReuse(t *testing.T) {
 				} else if r.Form.Get("client_secret") != "sec:ret +/" || r.Form.Get("client_id") != "app +:" {
 					t.Error("incorrect form credentials")
 				}
-				fmt.Fprint(w, `{"access_token":"access-token","token_type":"Bearer","expires_in":3600}`)
+				testWrite(t, w, `{"access_token":"access-token","token_type":"Bearer","expires_in":3600}`)
 			}))
 			defer server.Close()
 			a := config.Auth{Type: "oauth2-client-credentials", TokenURL: server.URL, ClientID: "app +:", TokenAuthMethod: method, Scopes: []string{"read", "write"}}
@@ -44,7 +48,7 @@ func TestClientCredentialsAndProtectedReuse(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				req, _ := http.NewRequest("GET", "https://api.example/users", nil)
+				req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example/users", nil)
 				if err := p.Apply(context.Background(), req, a, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -64,7 +68,10 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 			var challenge, callbackURI string
 			var calls atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.ParseForm()
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+					return
+				}
 				calls.Add(1)
 				switch r.Form.Get("grant_type") {
 				case "authorization_code":
@@ -72,7 +79,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 					if base64.RawURLEncoding.EncodeToString(h[:]) != challenge || r.Form.Get("code") != "code-secret" || r.Form.Get("redirect_uri") != callbackURI {
 						t.Error("invalid code exchange or PKCE")
 					}
-					fmt.Fprint(w, `{"access_token":"initial","token_type":"Bearer","refresh_token":"refresh-one","expires_in":1}`)
+					testWrite(t, w, `{"access_token":"initial","token_type":"Bearer","refresh_token":"refresh-one","expires_in":1}`)
 				case "refresh_token":
 					if r.Form.Get("refresh_token") != "refresh-one" {
 						t.Error("wrong refresh token")
@@ -81,7 +88,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 					if rotate {
 						refresh = `,"refresh_token":"refresh-two"`
 					}
-					fmt.Fprintf(w, `{"access_token":"renewed","token_type":"Bearer","expires_in":3600%s}`, refresh)
+					testWritef(t, w, `{"access_token":"renewed","token_type":"Bearer","expires_in":3600%s}`, refresh)
 				default:
 					t.Error("unexpected grant")
 				}
@@ -97,17 +104,17 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 					t.Error("missing PKCE/state")
 				}
 				// Invalid state must be rejected without consuming the valid login.
-				res, err := http.Get(callbackURI + "?code=attacker&state=wrong")
+				res, err := testGet(t.Context(), callbackURI + "?code=attacker&state=wrong")
 				if err != nil {
 					return err
 				}
-				res.Body.Close()
-				if res.StatusCode != 400 {
+				_ = res.Body.Close()
+				if res.StatusCode != http.StatusBadRequest {
 					t.Error("accepted wrong state")
 				}
-				res, err = http.Get(callbackURI + "?code=code-secret&state=" + url.QueryEscape(q.Get("state")))
+				res, err = testGet(t.Context(), callbackURI + "?code=code-secret&state=" + url.QueryEscape(q.Get("state")))
 				if err == nil {
-					res.Body.Close()
+					_ = res.Body.Close()
 				}
 				return err
 			}}
@@ -117,7 +124,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 			var wg sync.WaitGroup
 			for range 8 {
 				wg.Go(func() {
-					req, _ := http.NewRequest("GET", "https://api.example/users", nil)
+					req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example/users", nil)
 					if err := p.Apply(context.Background(), req, a, nil); err != nil {
 						t.Error(err)
 					} else if req.Header.Get("Authorization") != "Bearer renewed" {
@@ -154,7 +161,7 @@ func TestOAuthFailuresAndMissingExpiry(t *testing.T) {
 		{strings.Repeat("s", 1<<20+1), 200, true},
 		{`{"error":"sensitive"}`, 401, true},
 	} {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) }))
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); testWrite(t, w, tc.body) }))
 		a := config.Auth{TokenURL: server.URL, ClientID: "app", TokenAuthMethod: "client_secret_basic"}
 		c, err := (Provider{Client: server.Client()}).exchange(context.Background(), a, Credentials{Secret: "sensitive"}, url.Values{"grant_type": {"client_credentials"}})
 		server.Close()
@@ -173,7 +180,7 @@ func TestTokenRedirectBlocked(t *testing.T) {
 	var hits atomic.Int32
 	dest := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
 	defer dest.Close()
-	src := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, dest.URL, 302) }))
+	src := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, dest.URL, http.StatusFound) }))
 	defer src.Close()
 	_, err := (Provider{Client: src.Client()}).exchange(context.Background(), config.Auth{TokenURL: src.URL, ClientID: "app"}, Credentials{Secret: "secret"}, url.Values{})
 	if err == nil || hits.Load() != 0 {
@@ -183,11 +190,11 @@ func TestTokenRedirectBlocked(t *testing.T) {
 func TestHTTPSAndCredentialModes(t *testing.T) {
 	for _, a := range []config.Auth{{Type: "bearer"}, {Type: "basic", Username: "user"}, {Type: "api-key", Header: "X-Key"}} {
 		c := Credentials{Secret: "secret", AccessToken: "token"}
-		req, _ := http.NewRequest("GET", "http://api.example", nil)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://api.example", nil)
 		if err := (Provider{}).Apply(context.Background(), req, a, &c); err == nil {
 			t.Fatal("HTTP credentials allowed")
 		}
-		req, _ = http.NewRequest("GET", "https://api.example", nil)
+		req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example", nil)
 		if err := (Provider{}).Apply(context.Background(), req, a, &c); err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +207,7 @@ func TestHTTPSAndCredentialModes(t *testing.T) {
 	}
 }
 func TestIdentityIsolation(t *testing.T) {
-	a := config.Auth{Type: "oauth2-authorization-code", ClientID: "app", TokenURL: "https://auth.example/token", Scopes: []string{"read"}}
+	a := config.Auth{Type: "oauth2-authorization-code", ClientID: "app", TokenURL: "https://auth.example/token", Scopes: []string{"read"}} //nolint:gosec // Synthetic OAuth configuration contains no credentials.
 	id := Identity("API.example.", a)
 	if id != Identity("api.example", a) {
 		t.Fatal("hostname normalization")
@@ -232,7 +239,7 @@ func TestLogoutSerializesWithRefresh(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-finish
-		fmt.Fprint(w, `{"access_token":"new","token_type":"Bearer","expires_in":3600}`)
+		testWrite(t, w, `{"access_token":"new","token_type":"Bearer","expires_in":3600}`)
 	}))
 	defer server.Close()
 	a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, ClientID: "app", TokenAuthMethod: "none"}
@@ -246,7 +253,7 @@ func TestLogoutSerializesWithRefresh(t *testing.T) {
 	p := Provider{Client: server.Client(), Store: s}
 	done := make(chan error, 1)
 	go func() {
-		req, _ := http.NewRequest("GET", "https://api.example", nil)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example", nil)
 		done <- p.Apply(context.Background(), req, a, nil)
 	}()
 	<-started
@@ -259,7 +266,7 @@ func TestLogoutSerializesWithRefresh(t *testing.T) {
 	if err := <-logout; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Load(id); err != ErrSessionMissing {
+	if _, err := s.Load(id); !errors.Is(err, ErrSessionMissing) {
 		t.Fatal("refresh resurrected logged out session", err)
 	}
 }
@@ -268,11 +275,14 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 	for _, mode := range []string{"denied", "canceled", "open-failed", "pkce-disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.ParseForm()
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+					return
+				}
 				if r.Form.Get("code_verifier") != "" {
 					t.Error("explicit PKCE exception ignored")
 				}
-				fmt.Fprint(w, `{"access_token":"token","token_type":"Bearer","expires_in":3600}`)
+				testWrite(t, w, `{"access_token":"token","token_type":"Bearer","expires_in":3600}`)
 			}))
 			defer server.Close()
 			a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, AuthorizeURL: "https://auth.example/authorize", ClientID: "app", RedirectURI: "http://127.0.0.1:0/callback", TokenAuthMethod: "none", PKCE: "S256"}
@@ -295,9 +305,9 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 						t.Error("PKCE not disabled")
 					}
 				}
-				res, err := http.Get(q.Get("redirect_uri") + "?" + suffix + "&state=" + url.QueryEscape(q.Get("state")))
+				res, err := testGet(t.Context(), q.Get("redirect_uri") + "?" + suffix + "&state=" + url.QueryEscape(q.Get("state")))
 				if err == nil {
-					res.Body.Close()
+					_ = res.Body.Close()
 				}
 				return err
 			}}
@@ -316,8 +326,8 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 }
 func TestRevokedAndUnrefreshableSessions(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(400)
-		fmt.Fprint(w, `{"error":"invalid_grant","error_description":"sensitive"}`)
+		w.WriteHeader(http.StatusBadRequest)
+		testWrite(t, w, `{"error":"invalid_grant","error_description":"sensitive"}`)
 	}))
 	defer server.Close()
 	for _, refresh := range []string{"", "old-refresh"} {
@@ -328,7 +338,7 @@ func TestRevokedAndUnrefreshableSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := Provider{Client: server.Client(), Store: s, OpenBrowser: func(string) error { t.Error("normal request opened browser"); return nil }}
-		req, _ := http.NewRequest("GET", "https://api.example", nil)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example", nil)
 		err := p.Apply(context.Background(), req, a, nil)
 		if err == nil || !strings.Contains(err.Error(), "login") || strings.Contains(err.Error(), "sensitive") {
 			t.Fatal("missing safe reauthorization message", err)
@@ -368,7 +378,7 @@ func TestSavedTokenExpiryPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Provider{Store: s}
-	req, _ := http.NewRequest("GET", "https://api.example", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example", nil)
 	if err := p.Apply(ctx, req, a, nil); err != nil || req.Header.Get("Authorization") != "Bearer token" {
 		t.Fatal("unknown expiry prevented use of unrenewable token", err)
 	}
@@ -385,7 +395,7 @@ func TestRefreshPersistenceFailure(t *testing.T) {
 		keys.mu.Lock()
 		keys.unavailable = true
 		keys.mu.Unlock()
-		fmt.Fprint(w, `{"access_token":"new-secret","token_type":"Bearer","refresh_token":"rotated-secret","expires_in":3600}`)
+		testWrite(t, w, `{"access_token":"new-secret","token_type":"Bearer","refresh_token":"rotated-secret","expires_in":3600}`)
 	}))
 	defer server.Close()
 	a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, ClientID: "app", TokenAuthMethod: "none"}
@@ -397,7 +407,7 @@ func TestRefreshPersistenceFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Provider{Store: s, Client: server.Client()}
-	req, _ := http.NewRequest("GET", "https://api.example", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example", nil)
 	err := p.Apply(ctx, req, a, nil)
 	if err == nil || !strings.Contains(err.Error(), "knok auth login") || strings.Contains(err.Error(), "new-secret") || strings.Contains(err.Error(), "rotated-secret") {
 		t.Fatal("missing safe recovery guidance", err)
@@ -412,4 +422,26 @@ func TestRefreshPersistenceFailure(t *testing.T) {
 	if err != nil || got.RefreshToken != "old-refresh" {
 		t.Fatal("previous encrypted session was not preserved", err)
 	}
+}
+
+func testWrite(t *testing.T, w http.ResponseWriter, value string) {
+	t.Helper()
+	if _, err := fmt.Fprint(w, value); err != nil {
+		t.Error(err)
+	}
+}
+
+func testWritef(t *testing.T, w http.ResponseWriter, format string, args ...any) {
+	t.Helper()
+	if _, err := fmt.Fprintf(w, format, args...); err != nil {
+		t.Error(err)
+	}
+}
+
+func testGet(ctx context.Context, rawURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
 }
