@@ -33,11 +33,13 @@ jobs:
       - name: Go static analysis
         shell: bash
         run: |
+          failed=0
           for os in linux darwin windows; do
             echo "::group::Static analysis ($os/amd64)"
-            GOOS="$os" GOARCH=amd64 CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run
+            GOOS="$os" GOARCH=amd64 CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run || failed=1
             echo '::endgroup::'
           done
+          exit "$failed"
       - name: Shell validation
         run: bash -n scripts/build-release.sh
   vulnerability-scan:
@@ -58,11 +60,13 @@ jobs:
       - name: Scan reachable vulnerabilities
         shell: bash
         run: |
+          failed=0
           for os in linux darwin windows; do
             echo "::group::Vulnerability scan ($os/amd64)"
-            GOOS="$os" GOARCH=amd64 CGO_ENABLED=0 "$(go env GOPATH)/bin/govulncheck" ./...
+            GOOS="$os" GOARCH=amd64 CGO_ENABLED=0 "$(go env GOPATH)/bin/govulncheck" ./... || failed=1
             echo '::endgroup::'
           done
+          exit "$failed"
   checks:
     if: github.event_name != 'schedule'
     name: Test and build (${{ matrix.os }})

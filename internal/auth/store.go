@@ -98,6 +98,7 @@ func (s *Store) prepare() error {
 	}
 	return nil
 }
+
 // openRoot validates the directory before and after opening it. Operations
 // below use the opened root rather than reconstructing absolute file paths.
 func (s *Store) openRoot() (*os.Root, error) {

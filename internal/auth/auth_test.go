@@ -95,7 +95,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 			}))
 			defer server.Close()
 			a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, AuthorizeURL: "https://auth.example/authorize", ClientID: "app", RedirectURI: "http://127.0.0.1:0/callback", TokenAuthMethod: "none", PKCE: "S256"}
-			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(_ context.Context, raw string) error {
+			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(launchCtx context.Context, raw string) error {
 				u, _ := url.Parse(raw)
 				q := u.Query()
 				challenge = q.Get("code_challenge")
@@ -104,7 +104,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 					t.Error("missing PKCE/state")
 				}
 				// Invalid state must be rejected without consuming the valid login.
-				res, err := testGet(t.Context(), callbackURI+"?code=attacker&state=wrong")
+				res, err := testGet(launchCtx, callbackURI+"?code=attacker&state=wrong")
 				if err != nil {
 					return err
 				}
@@ -112,7 +112,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 				if res.StatusCode != http.StatusBadRequest {
 					t.Error("accepted wrong state")
 				}
-				res, err = testGet(t.Context(), callbackURI+"?code=code-secret&state="+url.QueryEscape(q.Get("state")))
+				res, err = testGet(launchCtx, callbackURI+"?code=code-secret&state="+url.QueryEscape(q.Get("state")))
 				if err == nil {
 					_ = res.Body.Close()
 				}
@@ -288,7 +288,7 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 			a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, AuthorizeURL: "https://auth.example/authorize", ClientID: "app", RedirectURI: "http://127.0.0.1:0/callback", TokenAuthMethod: "none", PKCE: "S256"}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(_ context.Context, raw string) error {
+			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(launchCtx context.Context, raw string) error {
 				if mode == "open-failed" {
 					return fmt.Errorf("sensitive browser error")
 				}
@@ -305,7 +305,7 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 						t.Error("PKCE not disabled")
 					}
 				}
-				res, err := testGet(t.Context(), q.Get("redirect_uri")+"?"+suffix+"&state="+url.QueryEscape(q.Get("state")))
+				res, err := testGet(launchCtx, q.Get("redirect_uri")+"?"+suffix+"&state="+url.QueryEscape(q.Get("state")))
 				if err == nil {
 					_ = res.Body.Close()
 				}

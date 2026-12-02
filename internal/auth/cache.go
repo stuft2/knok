@@ -21,7 +21,7 @@ func DefaultCache() (Cache, error) {
 	return Cache{Dir: filepath.Join(base, "knok", "tokens")}, nil
 }
 func private(path string, dir bool) error {
-	st, err := os.Lstat(path) //nolint:gosec // Inspect caller-selected local paths without following the final symlink.
+	st, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
