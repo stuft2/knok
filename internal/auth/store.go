@@ -105,18 +105,27 @@ func (s *Store) WithLock(ctx context.Context, id string, fn func() error) error 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	lock := filepath.Join(s.Dir, id+".lock")
+	lock := filepath.Join(s.Dir, id+".lck")
+	if err := private(lock, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("unsafe session lock file")
+	}
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return fmt.Errorf("open session lock")
+	}
+	defer file.Close()
 	for {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("session lock timed out or canceled; check for an active process before removing a stale .lock directory")
+			return fmt.Errorf("session lock timed out or canceled: %w", err)
 		}
-		err := os.Mkdir(lock, 0700)
-		if err == nil {
-			defer os.Remove(lock)
+		acquired, err := trySessionLock(file)
+		if err != nil {
+			return fmt.Errorf("acquire session lock: %w", err)
+		}
+		if acquired {
+			// Closing the descriptor releases the lock, including after a crash.
+			// Never unlink the lock file while another process may have it open.
 			return fn()
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("create session lock")
 		}
 		timer := time.NewTimer(25 * time.Millisecond)
 		select {
