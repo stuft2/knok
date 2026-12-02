@@ -216,7 +216,7 @@ func (p Provider) exchange(ctx context.Context, a config.Auth, c Credentials, fo
 	if err != nil {
 		return Credentials{}, fmt.Errorf("OAuth token request failed")
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		if form.Get("grant_type") == "refresh_token" {
 			return Credentials{}, fmt.Errorf("OAuth refresh failed (HTTP %d); run knok auth login if authorization was revoked", res.StatusCode)
