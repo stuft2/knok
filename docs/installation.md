@@ -84,12 +84,12 @@ knok --version
 
 For future terminals, add `%LOCALAPPDATA%\Programs\knok` to the **user** `Path`
 through **Edit environment variables for your account**, then reopen your
-terminal. Persistent OAuth token caching is currently disabled on Windows;
-requests can still acquire tokens for the current invocation.
+terminal. Protected sessions use Windows Credential Manager for their encryption
+keys. Explicit ephemeral requests require no credential-store access.
 
 ## Install with Go
 
-With Go 1.27 or newer:
+With Go 1.27.4 or newer:
 
 ```sh
 go install github.com/stuft2/knok/cmd/knok@latest
@@ -114,4 +114,5 @@ knok https://example.com
 ```
 
 To upgrade, repeat the same installation method with a newer release. Existing
-configuration and cached tokens are preserved.
+configuration and protected sessions are preserved. Use `auth logout --host HOST`
+with the applicable configuration before uninstalling to remove a saved session.

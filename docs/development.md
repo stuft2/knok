@@ -2,7 +2,7 @@
 
 ## Validation
 
-Requires Go 1.27 or newer. From the repository root:
+Requires Go 1.27.4 or newer. From the repository root:
 
 ```sh
 gofmt -l cmd internal
@@ -11,11 +11,12 @@ go test -race ./...
 go build -o knok ./cmd/knok
 ```
 
-The tests use local HTTP/TLS servers, controlled environment variables, subprocess
-helpers, and temporary configuration/cache directories. They cover host selection,
-credential isolation, malformed configuration, token endpoint responses, both
-OAuth client authentication methods, token cache expiry/concurrency, symlinks,
-file modes, redirect boundaries, streaming, and exit codes.
+The tests use local HTTP/TLS servers, injected browser callbacks and keyrings,
+and temporary configuration/session directories. They cover host selection,
+nonsecret schema migration, credential isolation, token responses, PKCE/state,
+refresh-token rotation, refresh/logout concurrency, encryption and tampering,
+ephemeral nonpersistence, redirect boundaries, streaming, and exit codes. No live
+accounts, native keyring, or real browser are required by the default tests.
 
 With the Go vulnerability scanner installed:
 
@@ -58,10 +59,29 @@ format; maintaining a YAML subset parser would add unnecessary grammar and
 security maintenance.
 
 The parser is confined to `internal/config`. It decodes application-owned data;
-configuration commands run only after validation and host selection. Its primary
+configuration never executes credential commands. Its primary
 risks are resource exhaustion and unexpected interpretation, controlled by input
 and nesting limits, rejecting unsupported syntax and fields, and parser tests.
 Keep the exact version pinned and rerun vulnerability scanning for changes.
 Replacing it requires adapting that parser boundary and retaining its tests; no
-cache migration is needed. This review records the existing GoBook proposal
+session migration is needed. This review records the existing GoBook proposal
 rather than creating a duplicate dependency ADR.
+
+## Keyring dependency
+
+`github.com/zalando/go-keyring v0.2.8` (MIT) provides native macOS Keychain,
+Windows Credential Manager, and Linux Secret Service integration. It is also
+used by `byu-oit/cli`. Its platform dependencies are pinned in go.mod/go.sum.
+Only a random 32-byte vault encryption key is stored there, avoiding native
+secret-size limits for larger OAuth tokens. The dependency is confined to
+`internal/auth/store.go` behind an injectable interface. No shell or configured
+credential command is executed; macOS integration invokes `/usr/bin/security`
+and supplies key material through its stdin, not its process arguments.
+
+To smoke-test a real platform store, use a dedicated synthetic host/config and
+pipe a synthetic token into `auth login`, inspect `auth status`, and run
+`auth logout`. This explicitly changes the user's native credential store and
+is not part of automated testing. Linux requires a Secret Service session;
+Windows/macOS require an accessible user credential store. There is no plaintext
+fallback. Cross-compilation verifies the adapters build, not their runtime OS
+behavior.

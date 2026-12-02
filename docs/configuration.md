@@ -1,193 +1,215 @@
 # Configuration and authentication
 
-## Location and matching
+## Configuration version 2
 
 knok reads `~/.config/knok/config.yaml`. An absolute `XDG_CONFIG_HOME` changes
-the base directory; `--config FILE` selects a specific file. A missing default
-file permits unauthenticated requests. A missing explicit file, malformed file,
-or invalid entry is an error, including when `--no-auth` is used.
+that base directory; `--config FILE` selects another file. Missing default
+configuration permits unauthenticated requests. Missing explicit configuration,
+unknown fields, malformed YAML, and invalid entries fail even with `--no-auth`.
 
-Configuration version is `1`. Under `hosts`, each key is an exact DNS hostname
-or IP address, without a scheme, port, or path. Hostnames are case-insensitive
-and a trailing DNS dot is ignored. Matching ignores request ports. Wildcards,
-duplicate normalized hostnames, and shared named profiles are unsupported.
-Unmatched hosts receive no configured authentication.
+Configuration contains **nonsecret settings only**. Tokens, passwords, client
+secrets, environment-variable credential references, and credential-command
+references are rejected. Client IDs are public identifiers and remain literal
+strings. knok never runs secret-retrieval commands from configuration.
 
-See [the full example](../examples/config.yaml). Each host contains an `auth`
-mapping with one of these types:
+```yaml
+version: 2
+hosts:
+  api.example.com:
+    auth:
+      type: oauth2-client-credentials
+      token_url: https://auth.example.com/token
+      client_id: registered-app
+      scopes: [read]
+      token_auth_method: client_secret_basic
+```
 
-| Type | Required fields | Optional fields |
+See [the complete example](../examples/config.yaml). Each host's `auth` has:
+
+| Type | Required nonsecret settings | Optional settings |
 | --- | --- | --- |
-| `api-key` | `header`, `key` | None |
-| `bearer` | `token` | None |
-| `basic` | `username`, `password` | None |
-| `oauth2-client-credentials` | `token_url`, `client_id`, `client_secret` | `scopes`, `token_auth_method` |
+| `bearer` | None | None |
+| `basic` | `username` | None |
+| `api-key` | `header` | None |
+| `oauth2-client-credentials` | `token_url`, `client_id` | `scopes`, `token_auth_method` |
+| `oauth2-authorization-code` | `token_url`, `authorize_url`, `client_id`, `redirect_uri` | `scopes`, `token_auth_method`, `pkce` |
 
-The parser rejects unknown fields, mixed auth settings, aliases, anchors, custom
-YAML tags, and multiple documents. Configuration is limited to 1 MiB and 32
-nesting levels. Quote numeric identifiers so YAML treats them as strings.
+Host keys are exact DNS hostnames or IP addresses without scheme, port, or path.
+Matching is case-insensitive, ignores a trailing DNS dot, and ignores request
+ports. Wildcards and duplicate normalized hosts are rejected. Unmatched hosts
+receive no configured authentication. Quote numeric client IDs. The parser
+rejects aliases, anchors, custom tags, multiple documents, excessive nesting,
+and input over 1 MiB. Error messages do not quote configuration values.
 
-## Credential sources
+## Piped login and saved sessions
 
-`key`, `client_id`, `client_secret`, `token`, and `password` accept either a literal YAML
-string or an `env` / `command` reference. Environment variables and commands are
-recommended for secrets so their values stay outside the configuration file.
-A reference contains exactly one source:
-
-```yaml
-token:
-  env: EXAMPLE_API_TOKEN
-```
-
-```yaml
-client_secret:
-  command: [op, read, "op://Work/Example/client-secret"]
-```
-
-Environment variables are read from knok's environment. Commands run as an
-executable and argument array, inherit the environment, and have no stdin. There
-is no shell, variable expansion, or tilde expansion. Use a full executable path
-when needed. Only put commands you trust in your configuration file.
-
-Command stdout is the credential. Trailing CR/LF characters are removed; an empty
-credential fails. Commands have a ten-second timeout (or the remaining overall
-timeout if shorter) and a 64 KiB stdout limit. Captured stdout and stderr are not
-included in diagnostics. Literal secrets are supported but not recommended:
-
-```yaml
-client_id: my-client
-client_secret: "example-only-secret"
-```
-
-This stores the secret as plaintext in the configuration file. Keep that file
-private and out of source control. Empty strings are rejected; quote numeric
-values so YAML treats them as strings.
-
-For example, retrieve both client credentials from a password manager:
-
-```yaml
-client_id:
-  command: [pass-cli, item, view, --vault-name, Work, --item-title, Example API, --field, API Key, --output, human]
-client_secret:
-  command: [pass-cli, item, view, --vault-name, Work, --item-title, Example API, --field, Secret, --output, human]
-```
-
-Both commands run only when a new OAuth token is needed. Literal client IDs such
-as `client_id: my-client` remain supported. Neither resolved client IDs nor client
-secrets are written to the token cache. Password-manager fields and executable
-names are examples; match them to your local installation and vault entries.
-
-## OAuth2 client credentials
-
-`token_url` must be an HTTPS endpoint without URL userinfo or a fragment. knok
-sends a form-encoded POST with `grant_type=client_credentials` and optional
-space-separated `scopes`. Client authentication defaults to
-`client_secret_basic`, including OAuth's encoding of the client ID and secret.
-Set `token_auth_method: client_secret_post` for providers requiring the credentials
-in the form body. Token endpoint redirects are never followed.
-
-Responses must include a nonempty `access_token` and a `token_type` of `Bearer`
-(case-insensitive). Responses are limited to 1 MiB. A positive integer
-`expires_in` enables caching; omitted or invalid expiry values produce a token
-usable only for that invocation. Tokens within 30 seconds of expiry are not reused.
-No refresh-token or browser authorization flows are supported.
-
-## Token cache
-
-Tokens are stored under `knok/tokens` in Go's user cache directory:
-
-- macOS: `~/Library/Caches/knok/tokens`.
-- Linux: `$XDG_CACHE_HOME/knok/tokens`, defaulting to `~/.cache/knok/tokens`.
-
-Cache keys cover the resource hostname and the OAuth configuration, including
-credential source references. They do not contain credential values. Stored
-entries contain only a version, access token, and expiry. Client secrets are not
-persisted.
-
-On Unix, application cache directories are created with mode `0700` and entries
-with mode `0600`; existing entries with group or other access are rejected.
-Application cache directory and entry symlinks are rejected. Writes use temporary
-files and atomic replacement. Persistent caching is supported on macOS and Linux. On Windows it is disabled
-with a warning because ACL enforcement is not implemented; tokens can still be
-acquired for the current invocation.
-
-Cache read errors fall back to acquiring a token. Write errors warn without
-failing the resource request. Concurrent processes may acquire multiple tokens,
-but cannot publish partially written entries. Cache clearing is not coordinated
-with in-flight token acquisition; stop running requests before clearing if you
-need the cache to remain empty.
+Run an explicit login to save credentials in protected storage:
 
 ```sh
-knok cache clear
+op read 'op://Work/Example/client-secret' |
+  knok auth login --host api.example.com --secret-stdin
+knok https://api.example.com/resources
+knok auth status --host api.example.com
+knok auth logout --host api.example.com
 ```
 
-Clear the cache after rotating client credentials, including command-backed client
-IDs: changing a credential value behind the same environment variable or command does not change its cache key.
-A 401 response does not automatically refresh the token or replay the request.
+Use `--config FILE` on both the auth commands and requests when using a custom
+configuration. Bearer login uses `--token-stdin`. Basic passwords, API keys, and
+confidential OAuth clients use `--secret-stdin`. Public authorization-code clients
+need no secret input. Secret flags take no values. Input is limited to 64 KiB;
+exactly one final CRLF or LF is removed. Other whitespace is preserved. Empty
+input is rejected. Retrieve credentials directly from your secret manager;
+do not use literal secrets in shell commands or intermediate files.
 
-## Request behavior
+Status emits JSON with `saved`, `valid`, `can_renew`, and a known `expires_at`.
+It never renews tokens or emits credentials. An unknown OAuth expiry is not
+reported as valid. Logout deletes this configuration identity's local vault and
+key; it does not revoke tokens at the provider. Log out before changing the
+host's authentication settings if you want to remove its old session.
 
-Configured authentication is only sent over HTTPS. An explicit `Authorization`
-header bypasses configured authentication and credential lookup; duplicates are
-rejected. `--no-auth` disables configured authentication but does not remove an
-explicit header. You control the security of credentials supplied through headers.
+Saved sessions live in `sessions/` beside the selected configuration file.
+Access/refresh tokens, passwords, API keys, and client secrets are encrypted with
+AES-256-GCM using a random key held in the OS keyring. Files are replaced
+atomically. The keyring account includes the session-directory location and an
+identity covering the normalized host and authentication settings. Changed
+client IDs, endpoints, scopes, or auth methods select a different session.
+Encryption protects credentials at rest; an agent running as the same user can
+still exercise a saved session's permissions.
 
-Redirects are disabled by default. `--location` permits up to ten redirects within
-the same scheme, hostname, and effective port; cross-origin redirects fail before
-sending the next request. Standard TLS verification stays enabled. HTTP proxy
-settings follow Go's `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` behavior.
+macOS uses Keychain; Windows uses Credential Manager; Linux requires a running
+Secret Service provider. A locked or unavailable store fails saved-session
+operations without plaintext fallback. The OS may require an initial unlock or
+access consent. Prepare that session before unattended agent requests.
 
-The overall timeout defaults to 30 seconds and includes credential resolution,
-token acquisition, and response streaming. Use `--timeout 5s` or `--timeout 5` to
-change it. There are no application-level retries or OAuth-specific replays;
-Go's transport can retry eligible requests on reused connections.
+Operations for one session share a cross-process lock, including login, refresh,
+and logout. Lock acquisition times out after 15 seconds. After a crash, remove
+that identity's `.lock` directory only after confirming no knok process owns it.
+A refresh already in progress finishes before logout deletes the session, so
+that refresh cannot silently restore it after logout returns.
 
-`-d` defaults the method to POST; otherwise it defaults to GET. `-X` overrides
-that choice. Data is literal text, `@file`, or `@-` for stdin. Supply headers such
-as `Content-Type` explicitly; knok does not infer JSON or form encoding for
-resource requests. Multiple `-d` arguments are rejected.
+## Ephemeral use
 
-A literal body can be replayed for a same-origin 307/308 redirect. File and stdin
-bodies are streamed and not replayed; Go returns such redirect responses without
-following when replay would be required. Output is streamed, so errors can leave
-partial stdout or output files. `--include` writes final response headers to the
-same destination as the body; `--output -` selects stdout.
+For a one-off request, explicitly pipe a credential with `--ephemeral`:
 
-Options may appear before or after the URL. Long value options also accept
-`--name=value`. Short flags must be separate arguments; curl's combined flags and
-full option vocabulary are not supported.
+```sh
+op read 'op://Work/Downloads/token' |
+  knok --token-stdin --ephemeral https://downloads.example.com/files
+
+op read 'op://Work/Service/api-key' |
+  knok --secret-stdin --ephemeral https://service.example.com/resources
+
+op read 'op://Work/Example/client-secret' |
+  knok --secret-stdin --ephemeral https://api.example.com/resources
+```
+
+These examples require matching host configuration. Use `--token-stdin` for a
+Bearer token or an existing OAuth access token; use `--secret-stdin` for Basic,
+API-key, or OAuth client-credentials acquisition. Authorization-code ephemeral
+requests accept an existing access token, not a client secret or a browser login.
+Ephemeral mode never reads, writes, or falls back to saved sessions, and never
+accesses the keyring. It does not persist acquired access tokens. There are no
+credential environment variables. A caller can pipe CI-injected values, but is
+responsible for avoiding shell tracing or other exposure in that caller.
+
+Credential stdin conflicts with `-d @-`, `--no-auth`, and explicit authentication
+headers. Conflicts are rejected before reading credentials or making requests.
+Use a saved session to keep stdin available for request bodies, or use `-d @file`
+with ephemeral credentials. Credential file descriptors are not supported.
+
+## Browser OAuth and refresh
+
+```yaml
+version: 2
+hosts:
+  school.instructure.com:
+    auth:
+      type: oauth2-authorization-code
+      authorize_url: https://school.instructure.com/login/oauth2/auth
+      token_url: https://school.instructure.com/login/oauth2/token
+      client_id: 'registered-client-id'
+      redirect_uri: http://127.0.0.1:8765/callback
+      token_auth_method: client_secret_post
+```
+
+```sh
+op read 'op://Work/Canvas/client-secret' |
+  knok auth login --host school.instructure.com --secret-stdin
+knok https://school.instructure.com/api/v1/courses
+```
+
+This is a configuration template, not a verified school integration. Canvas may
+require institution-issued application credentials and a registered redirect
+URI. Verify the actual Canvas hostname, client registration, and PKCE support
+with the administrator. See [Canvas's OAuth documentation](https://developerdocs.instructure.com/services/canvas/oauth2/file.oauth).
+
+Login opens the system browser and waits up to two minutes for a state-validated
+loopback callback. `redirect_uri` requires HTTP, a literal loopback IP
+(`127.0.0.1` or `::1`), explicit port, and path. Port `0` selects an available
+port only when the provider registration permits dynamic loopback ports.
+Authorization and token endpoints require HTTPS; token redirects are never
+followed. No out-of-band or device-code flow is implemented.
+
+PKCE defaults to `S256`. Only when a provider explicitly lacks support, configure
+`pkce: disabled`; there is no silent fallback. Public clients use
+`token_auth_method: none` (the authorization-code default). Confidential clients
+use `client_secret_basic` or `client_secret_post` and piped login secrets. Client
+credentials default to `client_secret_basic`; OAuth-encoded Basic credentials or
+form credentials are selected by this method.
+
+Normal requests renew OAuth tokens within 30 seconds of expiration. Refresh-token
+rotation is persisted atomically; an omitted replacement preserves the current
+refresh token. Unknown expiration prevents reuse on subsequent invocations.
+Missing or unrefreshable sessions require explicit login. Token endpoint errors
+do not echo provider response bodies. Resource responses, including 401, are
+returned normally without automatic replay or browser login. Application code
+should decide whether a request is safe to retry.
 
 ## API keys
 
-Configure header-based API keys per host:
+Use `type: api-key` and a valid HTTP header name, such as `header: X-API-Key`.
+Supply the key through `auth login --secret-stdin` or ephemeral `--secret-stdin`.
+Keys and Bearer tokens must contain visible ASCII without whitespace. Transport
+headers such as Host, Content-Length, Connection, and Proxy-Authorization are
+rejected. Query-parameter API keys are not a configured authentication mode.
 
-```yaml
-version: 1
-hosts:
-  service.example.com:
-    auth:
-      type: api-key
-      header: X-API-Key
-      key:
-        env: SERVICE_API_KEY
-```
+An explicit configured API-key header bypasses session lookup, including an
+explicit empty header. Duplicate API-key or Authorization headers are rejected.
+An explicit Authorization header also bypasses configured authentication.
+`--no-auth` disables configured credentials but preserves explicit headers.
+Generic headers and request bodies remain under caller control: knok does not
+scan arbitrary payloads for secrets. Literal header values passed as arguments
+may appear in process listings or shell history. Diagnostics, status, and login
+output never intentionally expose credentials; selected API response output is
+returned as supplied by the server.
 
-The key accepts the same literal, environment, and command sources as other
-credentials, including password-manager commands. Keys must contain only
-printable ASCII characters without spaces. Header names must be valid HTTP
-names and cannot be transport-controlled headers (Host, Content-Length,
-Connection, TE, Trailer, Transfer-Encoding, Upgrade, Proxy-Connection, or
-Proxy-Authorization).
+## Migrating from version 1
 
-Configured keys require HTTPS and exact-host matching. An explicit matching
-header (case-insensitive, even with an empty value), an explicit Authorization
-header, or --no-auth skips credential lookup. Duplicate matching API-key headers
-are rejected. Keys are not stored in the OAuth cache. Query-parameter keys are
-not supported.
+1. Stop old knok processes. Clear their plaintext access-token cache using
+   `knok cache clear` (this command remains available independently of config).
+2. Remove `token`, `password`, `key`, and `client_secret` fields, including all
+   literal, `env`, and `command` sources. Replace referenced `client_id` values
+   with literal nonsecret identifiers. Change `version` to `2`.
+3. Pipe credentials into explicit login commands or use ephemeral requests.
 
-A password-manager reference keeps the key outside the configuration:
+Migration is manual: knok does not rewrite configurations, import legacy secrets,
+or use legacy plaintext tokens as a fallback. Removing a config value does not
+remove it from existing backups or Git history. The cleanup command removes
+legacy cache entries, not protected sessions; use `auth logout` for sessions.
+On Windows the earlier plaintext cache was disabled; cleanup is unnecessary and
+`cache clear` retains its earlier platform restriction.
 
-```yaml
-key:
-  command: [pass-cli, item, view, --vault-name, Work, --item-title, Example API, --field, API Key, --output, human]
-```
+## Request behavior
+
+Configured authentication requires HTTPS. Redirects are disabled by default;
+`--location` follows only the original scheme, hostname, and effective port.
+Standard TLS verification stays enabled. Go's HTTP_PROXY, HTTPS_PROXY, and
+NO_PROXY settings apply. Requests default to a 30-second overall timeout.
+
+`-d` defaults the method to POST; otherwise it defaults to GET. `-X` overrides
+that choice. Data is literal text, `@file`, or `@-`. Set Content-Type explicitly.
+File/stdin bodies are streamed and not replayed for 307/308 redirects. Response
+output is streamed, so failures may leave partial stdout or files. `--include`
+writes final status and headers beside the body; `--output -` selects stdout.
+HTTP 4xx/5xx responses still exit successfully; runtime failures exit 1 and
+invalid arguments/configuration exit 2. Options may precede or follow the URL;
+combined short flags are unsupported.
