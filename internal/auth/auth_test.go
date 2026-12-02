@@ -445,3 +445,50 @@ func testGet(ctx context.Context, rawURL string) (*http.Response, error) {
 	}
 	return http.DefaultClient.Do(req)
 }
+
+func TestUnknownExpiryDoesNotRotateRefreshToken(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		testWrite(t, w, `{"access_token":"unexpected","token_type":"Bearer"}`)
+	}))
+	defer server.Close()
+	a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, ClientID: "app", TokenAuthMethod: "none"}
+	s := testStore(t)
+	id := Identity("api.example", a)
+	ctx := t.Context()
+	if err := s.WithLock(ctx, id, func() error {
+		return s.Save(id, Credentials{AccessToken: "initial", RefreshToken: "refresh"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := Provider{Store: s, Client: server.Client()}
+	for range 3 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Apply(ctx, req, a, nil); err != nil || req.Header.Get("Authorization") != "Bearer initial" {
+			t.Fatal("unknown expiry token not reused", err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("unexpected token exchange")
+	}
+}
+
+func TestBrowserLauncherReceivesLoginContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := config.Auth{Type: "oauth2-authorization-code", AuthorizeURL: "https://auth.example/authorize", RedirectURI: "http://127.0.0.1:0/callback", ClientID: "app", TokenAuthMethod: "none"}
+	p := Provider{Store: testStore(t), OpenBrowser: func(launchCtx context.Context, _ string) error {
+		cancel()
+		if !errors.Is(launchCtx.Err(), context.Canceled) {
+			t.Error("browser launcher did not inherit login cancellation")
+		}
+		return launchCtx.Err()
+	}}
+	if err := p.Login(ctx, "api.example", a, ""); err == nil {
+		t.Fatal("canceled login succeeded")
+	}
+}
