@@ -335,3 +335,81 @@ func TestRevokedAndUnrefreshableSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedTokenExpiryPolicy(t *testing.T) {
+	now := time.Now()
+	a := config.Auth{Type: "oauth2-authorization-code"}
+	for _, tc := range []struct {
+		name    string
+		expiry  time.Time
+		refresh string
+		renew   bool
+	}{
+		{"unknown without refresh", time.Time{}, "", false},
+		{"unknown with refresh", time.Time{}, "refresh", true},
+		{"near expiry without refresh", now.Add(time.Second), "", false},
+		{"near expiry with refresh", now.Add(time.Second), "refresh", true},
+		{"expired without refresh", now.Add(-time.Second), "", true},
+		{"fresh", now.Add(time.Hour), "refresh", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Credentials{AccessToken: "token", ExpiresAt: tc.expiry, RefreshToken: tc.refresh}
+			if got := needsRenewal(a, c, now); got != tc.renew {
+				t.Fatalf("needsRenewal = %v, want %v", got, tc.renew)
+			}
+		})
+	}
+	s := testStore(t)
+	id := Identity("api.example", a)
+	ctx := context.Background()
+	if err := s.WithLock(ctx, id, func() error {
+		return s.Save(id, Credentials{AccessToken: "token"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := Provider{Store: s}
+	req, _ := http.NewRequest("GET", "https://api.example", nil)
+	if err := p.Apply(ctx, req, a, nil); err != nil || req.Header.Get("Authorization") != "Bearer token" {
+		t.Fatal("unknown expiry prevented use of unrenewable token", err)
+	}
+	status, err := p.Status(ctx, "api.example", a)
+	if err != nil || !status.Saved || status.Valid || status.CanRenew {
+		t.Fatal("unknown expiry reported as confirmed valid", status, err)
+	}
+}
+
+func TestRefreshPersistenceFailure(t *testing.T) {
+	s := testStore(t)
+	keys := s.Keys.(*memoryKeys)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys.mu.Lock()
+		keys.unavailable = true
+		keys.mu.Unlock()
+		fmt.Fprint(w, `{"access_token":"new-secret","token_type":"Bearer","refresh_token":"rotated-secret","expires_in":3600}`)
+	}))
+	defer server.Close()
+	a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, ClientID: "app", TokenAuthMethod: "none"}
+	ctx := context.Background()
+	id := Identity("api.example", a)
+	if err := s.WithLock(ctx, id, func() error {
+		return s.Save(id, Credentials{RefreshToken: "old-refresh"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := Provider{Store: s, Client: server.Client()}
+	req, _ := http.NewRequest("GET", "https://api.example", nil)
+	err := p.Apply(ctx, req, a, nil)
+	if err == nil || !strings.Contains(err.Error(), "knok auth login") || strings.Contains(err.Error(), "new-secret") || strings.Contains(err.Error(), "rotated-secret") {
+		t.Fatal("missing safe recovery guidance", err)
+	}
+	if req.Header.Get("Authorization") != "" {
+		t.Fatal("used an unpersisted refreshed token")
+	}
+	keys.mu.Lock()
+	keys.unavailable = false
+	keys.mu.Unlock()
+	got, err := s.Load(id)
+	if err != nil || got.RefreshToken != "old-refresh" {
+		t.Fatal("previous encrypted session was not preserved", err)
+	}
+}
