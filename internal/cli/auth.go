@@ -13,10 +13,12 @@ import (
 )
 
 func (r Runner) runAuth(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
-	fail := func(code int, err error) int { fmt.Fprintln(errOut, "knok:", err); return code }
+	fail := func(code int, err error) int { _, _ = fmt.Fprintln(errOut, "knok:", err); return code }
 	const help = "Usage: knok auth login|status|logout --host HOST [--config FILE] [--secret-stdin | --token-stdin]\nLogin saves a protected session. Status emits JSON. Logout deletes local credentials only.\n"
 	if len(args) == 0 || args[0] == "--help" {
-		fmt.Fprint(out, help)
+		if _, err := fmt.Fprint(out, help); err != nil {
+			return fail(1, fmt.Errorf("write help"))
+		}
 		return 0
 	}
 	action := args[0]
@@ -34,7 +36,7 @@ func (r Runner) runAuth(ctx context.Context, args []string, in io.Reader, out, e
 				if i >= len(args) {
 					return fail(2, fmt.Errorf("missing auth option value"))
 				}
-				value = args[i]
+				value = args[i] //nolint:gosec // The preceding bounds check rejects missing values.
 			}
 			if value == "" {
 				return fail(2, fmt.Errorf("empty auth option value"))
@@ -81,7 +83,7 @@ func (r Runner) runAuth(ctx context.Context, args []string, in io.Reader, out, e
 		requiresSecret := a.Type != "oauth2-authorization-code" || a.TokenAuthMethod != "none"
 		if a.Type == "bearer" {
 			if !tokenStdin || secretStdin {
-				return fail(2, fmt.Errorf("Bearer login requires --token-stdin"))
+				return fail(2, fmt.Errorf("bearer login requires --token-stdin"))
 			}
 		} else if tokenStdin || secretStdin != requiresSecret {
 			return fail(2, fmt.Errorf("login requires --secret-stdin for passwords, API keys, and confidential clients; public OAuth clients need no secret"))
@@ -106,7 +108,9 @@ func (r Runner) runAuth(ctx context.Context, args []string, in io.Reader, out, e
 		if err := provider.Login(ctx, host, a, value); err != nil {
 			return fail(1, err)
 		}
-		fmt.Fprintln(out, "Saved protected session.")
+		if _, err := fmt.Fprintln(out, "Saved protected session."); err != nil {
+			return fail(1, fmt.Errorf("write session confirmation"))
+		}
 	case "status":
 		status, err := provider.Status(ctx, host, a)
 		if err != nil {
@@ -119,7 +123,9 @@ func (r Runner) runAuth(ctx context.Context, args []string, in io.Reader, out, e
 		if err := provider.Logout(ctx, host, a); err != nil {
 			return fail(1, err)
 		}
-		fmt.Fprintln(out, "Removed local session; provider tokens were not revoked.")
+		if _, err := fmt.Fprintln(out, "Removed local session; provider tokens were not revoked."); err != nil {
+			return fail(1, fmt.Errorf("write session confirmation"))
+		}
 	}
 	return 0
 }
