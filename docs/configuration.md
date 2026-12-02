@@ -90,9 +90,8 @@ storage. The OS may require you to unlock the store or approve access. Complete
 that step before running unattended requests.
 
 Login, token refresh, and logout use a lock shared by processes accessing the
-same session. Lock acquisition times out after 15 seconds. After a crash,
-confirm that no knok process owns the lock before removing the identity's
-`.lock` directory. Logout waits for an active refresh to finish before deleting
+same session. Lock acquisition times out after 15 seconds. The operating system releases locks automatically after a crash. The `.lck`
+file remains in place and must not be removed while Knok may be running. Logout waits for an active refresh to finish before deleting
 the session, preventing that refresh from restoring the deleted session.
 
 ## Ephemeral use
