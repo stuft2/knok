@@ -17,7 +17,7 @@ import (
 type Provider struct {
 	Client      *http.Client
 	Store       *Store
-	OpenBrowser func(string) error
+	OpenBrowser func(context.Context, string) error
 }
 
 func validToken(s string) bool {
@@ -54,15 +54,15 @@ func ReadSecret(in io.Reader) (string, error) {
 	return v, nil
 }
 
-// needsRenewal permits tokens with unknown expiry when renewal is impossible.
-// Known-expired tokens are never reused. A renewable token is refreshed early.
+// needsRenewal uses provider-supplied expiry when available. Unknown-expiry
+// tokens remain usable until rejected by the provider; no lifetime is invented.
 func needsRenewal(a config.Auth, c Credentials, now time.Time) bool {
 	if !validToken(c.AccessToken) {
 		return true
 	}
 	renewable := canRenew(a, c)
 	if c.ExpiresAt.IsZero() {
-		return renewable
+		return false
 	}
 	return !now.Before(c.ExpiresAt) || (renewable && !now.Add(30*time.Second).Before(c.ExpiresAt))
 }
