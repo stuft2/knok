@@ -13,8 +13,12 @@ concurrency:
 
 jobs:
   checks:
-    name: Lint, test, build
-    runs-on: ubuntu-latest
+    name: Lint, test, build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     timeout-minutes: 15
     permissions:
       contents: read
