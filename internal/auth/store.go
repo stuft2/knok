@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -109,11 +110,16 @@ func (s *Store) WithLock(ctx context.Context, id string, fn func() error) error 
 	if err := private(lock, false); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("unsafe session lock file")
 	}
-	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600)
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return fmt.Errorf("open protected session directory")
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(id+".lck", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return fmt.Errorf("open session lock")
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	for {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("session lock timed out or canceled: %w", err)
@@ -136,9 +142,12 @@ func (s *Store) WithLock(ctx context.Context, id string, fn func() error) error 
 	}
 }
 func (s *Store) aead(id string, create bool) (cipher.AEAD, error) {
+	if !validID(id) {
+		return nil, fmt.Errorf("invalid session identity")
+	}
 	value, err := s.Keys.Get("knok.sessions.v2", s.account(id))
 	if errors.Is(err, ErrKeyMissing) && create {
-		if _, e := os.Lstat(filepath.Join(s.Dir, id+".enc")); !errors.Is(e, os.ErrNotExist) {
+		if _, e := os.Lstat(filepath.Join(s.Dir, id+".enc")); !errors.Is(e, os.ErrNotExist) { //nolint:gosec // The identity is validated as a fixed-length hexadecimal string; the directory is caller-selected.
 			return nil, fmt.Errorf("session encryption key missing; log out before logging in again")
 		}
 		raw := make([]byte, 32)
@@ -174,12 +183,22 @@ func (s *Store) Load(id string) (Credentials, error) {
 		return c, fmt.Errorf("unsafe session file")
 	}
 	// Bound allocation even for corrupt files.
-	st, err := os.Stat(path)
-	if err != nil || st.Size() > 2<<20 {
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return c, fmt.Errorf("open protected session directory")
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(id + ".enc")
+	if err != nil {
+		return c, fmt.Errorf("read protected session")
+	}
+	defer func() { _ = file.Close() }()
+	st, err := file.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 2<<20 {
 		return c, fmt.Errorf("invalid session file")
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
+	b, err := io.ReadAll(io.LimitReader(file, (2<<20)+1))
+	if err != nil || len(b) > 2<<20 {
 		return c, fmt.Errorf("read protected session")
 	}
 	g, err := s.aead(id, false)
@@ -210,7 +229,7 @@ func (s *Store) Save(id string, c Credentials) error {
 	if err != nil {
 		return err
 	}
-	plain, err := json.Marshal(c)
+	plain, err := json.Marshal(c) //nolint:gosec // Credentials are serialized only in memory immediately before authenticated encryption.
 	if err != nil || len(plain) > 1<<20 {
 		return fmt.Errorf("invalid session contents")
 	}
@@ -224,7 +243,7 @@ func (s *Store) Save(id string, c Credentials) error {
 	if err != nil {
 		return fmt.Errorf("create protected session")
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	_, err = f.Write(b)
 	if err == nil {
 		err = f.Sync()
