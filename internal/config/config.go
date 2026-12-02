@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -64,14 +65,14 @@ func DefaultPath() (string, error) {
 }
 
 func Load(path string, explicit bool) (Config, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // The caller explicitly selects the local configuration file.
 	if os.IsNotExist(err) && !explicit {
 		return Config{Version: 2}, nil
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("open configuration: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return Parse(f)
 }
 
@@ -94,7 +95,7 @@ func Parse(r io.Reader) (Config, error) {
 		return c, err
 	}
 	var extra yaml.Node
-	if err := dec.Decode(&extra); err != io.EOF {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return c, fmt.Errorf("configuration must contain one YAML document")
 	}
 	strict := yaml.NewDecoder(bytes.NewReader(b))
@@ -177,7 +178,7 @@ func validHost(s string) bool {
 			return false
 		}
 		for _, c := range label {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 				return false
 			}
 		}
@@ -218,7 +219,7 @@ func (a *Auth) validate() error {
 				a.TokenAuthMethod = "none"
 			}
 		}
-		if a.TokenAuthMethod != "client_secret_basic" && a.TokenAuthMethod != "client_secret_post" && !(a.Type == "oauth2-authorization-code" && a.TokenAuthMethod == "none") {
+		if a.TokenAuthMethod != "client_secret_basic" && a.TokenAuthMethod != "client_secret_post" && (a.Type != "oauth2-authorization-code" || a.TokenAuthMethod != "none") {
 			return fmt.Errorf("invalid token_auth_method")
 		}
 		if a.Type == "oauth2-authorization-code" {
@@ -264,7 +265,7 @@ func ValidAPIKeyHeader(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^`|~", c)) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^`|~", c) {
 			return false
 		}
 	}
