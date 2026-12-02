@@ -95,7 +95,7 @@ func TestBrowserLoginPKCEAndRefresh(t *testing.T) {
 			}))
 			defer server.Close()
 			a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, AuthorizeURL: "https://auth.example/authorize", ClientID: "app", RedirectURI: "http://127.0.0.1:0/callback", TokenAuthMethod: "none", PKCE: "S256"}
-			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(raw string) error {
+			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(_ context.Context, raw string) error {
 				u, _ := url.Parse(raw)
 				q := u.Query()
 				challenge = q.Get("code_challenge")
@@ -172,7 +172,7 @@ func TestOAuthFailuresAndMissingExpiry(t *testing.T) {
 			t.Fatal("error disclosed secret")
 		}
 		if !tc.bad && !c.ExpiresAt.IsZero() {
-			t.Fatal("unknown expiry became reusable")
+			t.Fatal("provider omitted a valid expiry but one was invented")
 		}
 	}
 }
@@ -288,7 +288,7 @@ func TestBrowserFailuresAndPKCEException(t *testing.T) {
 			a := config.Auth{Type: "oauth2-authorization-code", TokenURL: server.URL, AuthorizeURL: "https://auth.example/authorize", ClientID: "app", RedirectURI: "http://127.0.0.1:0/callback", TokenAuthMethod: "none", PKCE: "S256"}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(raw string) error {
+			p := Provider{Client: server.Client(), Store: testStore(t), OpenBrowser: func(_ context.Context, raw string) error {
 				if mode == "open-failed" {
 					return fmt.Errorf("sensitive browser error")
 				}
@@ -337,7 +337,7 @@ func TestRevokedAndUnrefreshableSessions(t *testing.T) {
 		if err := s.WithLock(context.Background(), id, func() error { return s.Save(id, Credentials{RefreshToken: refresh}) }); err != nil {
 			t.Fatal(err)
 		}
-		p := Provider{Client: server.Client(), Store: s, OpenBrowser: func(string) error { t.Error("normal request opened browser"); return nil }}
+		p := Provider{Client: server.Client(), Store: s, OpenBrowser: func(context.Context, string) error { t.Error("normal request opened browser"); return nil }}
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example", nil)
 		err := p.Apply(context.Background(), req, a, nil)
 		if err == nil || !strings.Contains(err.Error(), "login") || strings.Contains(err.Error(), "sensitive") {
@@ -356,7 +356,7 @@ func TestSavedTokenExpiryPolicy(t *testing.T) {
 		renew   bool
 	}{
 		{"unknown without refresh", time.Time{}, "", false},
-		{"unknown with refresh", time.Time{}, "refresh", true},
+		{"unknown with refresh", time.Time{}, "refresh", false},
 		{"near expiry without refresh", now.Add(time.Second), "", false},
 		{"near expiry with refresh", now.Add(time.Second), "refresh", true},
 		{"expired without refresh", now.Add(-time.Second), "", true},
