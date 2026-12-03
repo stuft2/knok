@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/stuft2/knok/compare/v0.4.0...v0.5.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** add HTTP failure flags ([#16](https://github.com/stuft2/knok/issues/16)) ([163e254](https://github.com/stuft2/knok/commit/163e2545c20cdc7738218b559afd3399bc1da828))
+
 ## [0.4.0](https://github.com/stuft2/knok/compare/v0.3.0...v0.4.0) (2026-12-02)
 
 
